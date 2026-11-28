@@ -56,7 +56,8 @@ async def main() -> int:
             t1 = time.perf_counter()
             values = await client.read_values(source.nodes)
             dt = (time.perf_counter() - t1) * 1000
-            stamp = time.strftime("%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d}"
+            now = time.time()
+            stamp = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"
             row = "".join(f"{float(v):11.4f}" for v in values)
             print(f"  {i:2d}  {stamp}  {row}   {dt:7.1f}")
             await asyncio.sleep(POLL_MS / 1000)

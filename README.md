@@ -1,7 +1,7 @@
 # robot-twin
 
 Веб-страница «цифровой двойник» робота FANUC R-2000iC/210F. Сервер читает углы осей J1…J6 из ПЛК
-S7-1200 по OPC UA и показывает 3D-модель робота в той же позе.
+S7-1200 (по S7 или по OPC UA) и показывает 3D-модель робота в той же позе.
 
 **Только чтение.** В коде нет ни одной записи в ПЛК и нет управления движением робота.
 
@@ -26,19 +26,43 @@ docker compose up -d --build
 
 | Переменная | По умолчанию | Что это |
 |---|---|---|
-| `OPCUA_URL` | `opc.tcp://192.168.0.1:4840` | адрес OPC UA сервера ПЛК |
+| `PLC_SOURCE` | `s7` | откуда читать углы: `s7` или `opcua` |
 | `POLL_MS` | `200` | период чтения углов, мс |
 | `J23_COUPLING` | `1` | поправка J2/J3: `1`, `0` или `-1` |
-| `DB_NAME` | `DB_RobotPos` | глобальный DB с углами (`J.J1` … `J.J6`, Real, градусы) |
+| `PLC_IP` | `192.168.0.1` | адрес ПЛК (режим `s7`) |
+| `PLC_RACK`, `PLC_SLOT` | `0`, `1` | стойка и слот; для S7-1200 это 0 и 1 |
+| `DB_NUMBER` | `1` | номер блока `DB_RobotPos` (режим `s7`) |
+| `DB_OFFSET` | `0` | байт, с которого в блоке лежат `J.J1` … `J.J6` (6 × Real) |
+| `OPCUA_URL` | `opc.tcp://192.168.0.1:4840` | адрес OPC UA сервера ПЛК (режим `opcua`) |
+| `DB_NAME` | `DB_RobotPos` | имя блока с углами (режим `opcua`) |
 
-**Сменить IP ПЛК:** в `.env` поменять адрес в `OPCUA_URL` и выполнить `docker compose up -d`.
+**Сменить IP ПЛК:** в `.env` поменять `PLC_IP` (в режиме `opcua` адрес в `OPCUA_URL`) и выполнить
+`docker compose up -d`.
 
 ## Что нужно в ПЛК
+
+### Режим `s7` (так работает стенд)
+
+Сервер читает 24 байта блока данных по протоколу S7 (порт 102): шесть чисел Real подряд.
+В TIA Portal нужны две настройки и загрузка в ПЛК:
+
+1. `PLC_1` → `Properties` → `Protection & Security` → `Connection mechanisms` → галочка
+   `Permit access with PUT/GET communication from remote partner`.
+2. `DB_RobotPos` → `Properties` → `Attributes` → снять `Optimized block access`.
+
+Раскладка `DB_RobotPos` [DB1], проверена чтением: `J.J1` … `J.J6` (Real, градусы) с байта 0,
+`Raw[1..6]` (DInt, 0,0001°) с байта 24. Если в блок добавят переменные перед `J`, поправьте `DB_OFFSET`.
+
+**Внимание:** PUT/GET открывает чтение и запись памяти ПЛК любому устройству в сети без пароля.
+Эта программа только читает (вызывается один `db_read`), но держите сеть стенда закрытой.
+
+### Режим `opcua`
 
 S7-1200 не показывает блоки данных по одной галочке «Accessible from HMI/OPC UA» (так работает
 только S7-1500). Нужен **Server interface**: в TIA Portal `PLC_1` → `OPC UA communication` →
 `Server interfaces` → `Add new server interface`, в него перетащить `J1` … `J6` из `DB_RobotPos` → `J`,
 скомпилировать и загрузить в ПЛК. Имена узлов `J1` … `J6` не менять: программа ищет их по именам.
+На стенде этот путь не использован: TIA Portal V17 падал при компиляции интерфейса.
 
 Адреса узлов (NodeId) в коде не записаны: при старте сервер обходит дерево OPC UA, находит узлы и
 пишет их в журнал. Поддерживаются оба варианта:
@@ -49,10 +73,14 @@ S7-1200 не показывает блоки данных по одной гал
 ## Проверка связи с ПЛК
 
 ```powershell
-docker compose exec robot-twin python tools/check_opcua.py
+docker compose exec robot-twin python tools/check_s7.py
 ```
 
-Скрипт показывает, что видно на сервере ПЛК, найденные узлы и 10 чтений J1…J6.
+Скрипт читает `DB_RobotPos` 10 раз и сверяет `J` с `Raw/10000`. Для режима `opcua` есть
+`tools/check_opcua.py`: он показывает, что видно на сервере ПЛК, найденные узлы и 10 чтений J1…J6.
+
+Если все шесть углов равны `−500.0000`, связь с ПЛК есть, но робот углы в ПЛК не передаёт
+(в `Raw` лежит `−5000000`): проверяйте обмен робота с ПЛК, а не эту программу.
 
 ## Страница
 
@@ -85,11 +113,11 @@ docker compose exec robot-twin python tools/check_opcua.py
 ## Состав
 
 ```
-app/            сервер (FastAPI + asyncua), только чтение
+app/            сервер (FastAPI, python-snap7, asyncua), только чтение
 frontend/       страница: index.html, app.js, style.css
 frontend/robot/ модель робота: URDF и STL
 frontend/vendor/ Three.js и urdf-loader (лежат локально, интернет странице не нужен)
-tools/          check_opcua.py (проверка связи), make_urdf.py (сборка URDF из xacro)
+tools/          check_s7.py и check_opcua.py (проверка связи), make_urdf.py (сборка URDF из xacro)
 ```
 
 ## Лицензии сторонних частей

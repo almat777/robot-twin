@@ -9,14 +9,12 @@ from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
-from .plc import PlcReader
+from .plc import OpcUaReader, S7Reader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("asyncua").setLevel(logging.ERROR)
+logging.getLogger("snap7").setLevel(logging.CRITICAL)
 log = logging.getLogger("robot_twin")
-
-OPCUA_URL = os.getenv("OPCUA_URL", "opc.tcp://192.168.0.1:4840")
-DB_NAME = os.getenv("DB_NAME", "DB_RobotPos")
 
 
 def _int_env(name: str, default: int) -> int:
@@ -27,20 +25,38 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+PLC_SOURCE = os.getenv("PLC_SOURCE", "s7").strip().lower()
 POLL_MS = max(_int_env("POLL_MS", 200), 20)
 J23_COUPLING = _int_env("J23_COUPLING", 1)
 if J23_COUPLING not in (-1, 0, 1):
     log.warning("J23_COUPLING must be -1, 0 or 1; using 1")
     J23_COUPLING = 1
 
+if PLC_SOURCE == "opcua":
+    reader = OpcUaReader(
+        os.getenv("OPCUA_URL", "opc.tcp://192.168.0.1:4840"),
+        os.getenv("DB_NAME", "DB_RobotPos"),
+        POLL_MS,
+    )
+else:
+    if PLC_SOURCE != "s7":
+        log.warning("PLC_SOURCE must be s7 or opcua; using s7")
+        PLC_SOURCE = "s7"
+    reader = S7Reader(
+        os.getenv("PLC_IP", "192.168.0.1"),
+        _int_env("PLC_RACK", 0),
+        _int_env("PLC_SLOT", 1),
+        _int_env("DB_NUMBER", 1),
+        _int_env("DB_OFFSET", 0),
+        POLL_MS,
+    )
+
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-reader = PlcReader(OPCUA_URL, DB_NAME, POLL_MS)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    log.info("OPC UA %s, DB %s, poll %s ms, J23 coupling %s (read-only)",
-             OPCUA_URL, DB_NAME, POLL_MS, J23_COUPLING)
+    log.info("Source %s, poll %s ms, J23 coupling %s (read-only)", PLC_SOURCE, POLL_MS, J23_COUPLING)
     task = asyncio.create_task(reader.run())
     yield
     task.cancel()
@@ -62,8 +78,7 @@ async def health() -> dict:
         "last_update": snap["t"],
         "age_s": round(time.time() - snap["t"], 3) if snap["t"] else None,
         "error": reader.error,
-        "opcua_url": OPCUA_URL,
-        "db_name": DB_NAME,
+        "plc_source": PLC_SOURCE,
         "poll_ms": POLL_MS,
         "source": reader.source_path,
         "node_ids": reader.node_ids,
