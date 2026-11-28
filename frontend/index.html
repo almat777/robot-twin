@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FANUC R-2000iC/210F: цифровой двойник</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/build/three.module.js",
+      "three/examples/jsm/": "./vendor/three/examples/jsm/",
+      "urdf-loader": "./vendor/urdf-loader/URDFLoader.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <main id="viewport" title="Мышь: левая кнопка вращает камеру, правая сдвигает, колесо приближает и отдаляет робота">
+    <div id="loading">Загрузка модели робота…</div>
+  </main>
+
+  <aside id="panel">
+    <h1>FANUC R-2000iC/210F</h1>
+    <p class="sub">Цифровой двойник, только чтение из ПЛК</p>
+
+    <section>
+      <div id="link" class="link bad" title="Показывает, приходят ли сейчас свежие углы осей из ПЛК через сервер этой страницы">
+        <span class="dot"></span><span id="link-text">Подключение…</span>
+      </div>
+      <div class="row" title="Время, когда сервер последний раз успешно прочитал углы осей из ПЛК">
+        <span>Последнее значение из ПЛК</span><b id="last-time">ещё не было</b>
+      </div>
+      <div class="row" title="Откуда сейчас берутся углы, по которым нарисован робот: из ПЛК или с ползунков">
+        <span>Источник углов</span><b id="source">—</b>
+      </div>
+    </section>
+
+    <section>
+      <h2>Углы осей, °</h2>
+      <table id="joints" title="Углы осей в градусах, как на пульте робота в окне POSITION, вкладка JOINT">
+        <tbody></tbody>
+      </table>
+      <div class="row small" title="Угол, который подан на третье звено 3D-модели после поправки J2/J3">
+        <span>Звено 3 модели</span><b id="j3-model">—</b>
+      </div>
+    </section>
+
+    <section>
+      <h2>Поправка J2/J3</h2>
+      <p class="hint">Угол звена 3 модели = J3 + k·J2</p>
+      <div id="coupling" class="seg" title="Выбор коэффициента k для проверки: при правильном k модель повторяет позу настоящего робота">
+        <button type="button" data-k="1">k = +1</button>
+        <button type="button" data-k="0">k = 0</button>
+        <button type="button" data-k="-1">k = −1</button>
+      </div>
+    </section>
+
+    <section>
+      <label class="check" title="Включает ползунки: робот на экране двигается по ним, а не по данным из ПЛК">
+        <input type="checkbox" id="demo"> Демо-режим (ползунки)
+      </label>
+      <div id="sliders" hidden></div>
+      <button type="button" id="zero" hidden title="Возвращает все шесть ползунков демо-режима в нулевое положение осей">Все оси в 0°</button>
+    </section>
+  </aside>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

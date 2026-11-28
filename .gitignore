@@ -1,0 +1,6 @@
+.env
+certs/*.pem
+wheels/*.whl
+__pycache__/
+*.pyc
+.venv/
