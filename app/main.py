@@ -1,15 +1,22 @@
-"""Robot twin backend: reads J1..J6 from the PLC (read-only) and serves the web page."""
+"""Robot twin backend: reads J1..J6 from the PLC and serves the web page.
+
+Read-only by default. With ALLOW_WRITE=1 (S7 mode only) the page may send one target pose
+to the command DB; see S7Reader.send_target in plc.py, the single write point.
+"""
 import asyncio
 import logging
+import math
 import os
 import time
+import xml.etree.ElementTree as ET
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from .plc import OpcUaReader, S7Reader
+from .plc import CommandRefused, OpcUaReader, S7Reader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("asyncua").setLevel(logging.ERROR)
@@ -32,7 +39,32 @@ if J23_COUPLING not in (-1, 0, 1):
     log.warning("J23_COUPLING must be -1, 0 or 1; using 1")
     J23_COUPLING = 1
 
+ALLOW_WRITE = os.getenv("ALLOW_WRITE", "0").strip() == "1"
+CMD_DB_NUMBER = _int_env("CMD_DB_NUMBER", 3)
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+
+def _joint_limits_deg() -> list:
+    """Limits of joint_1..joint_6 from the robot URDF, degrees: [[lower, upper], ...]."""
+    root = ET.parse(FRONTEND_DIR / "robot" / "r2000ic210f.urdf").getroot()
+    limits = {}
+    for joint in root.iter("joint"):
+        limit = joint.find("limit")
+        if limit is not None:
+            limits[joint.get("name")] = [
+                round(math.degrees(float(limit.get("lower"))), 3),
+                round(math.degrees(float(limit.get("upper"))), 3),
+            ]
+    return [limits[f"joint_{i}"] for i in range(1, 7)]
+
+
+LIMITS_DEG = _joint_limits_deg()
+
 if PLC_SOURCE == "opcua":
+    if ALLOW_WRITE:
+        log.warning("ALLOW_WRITE works only with PLC_SOURCE=s7; sending a target stays off")
+        ALLOW_WRITE = False
     reader = OpcUaReader(
         os.getenv("OPCUA_URL", "opc.tcp://192.168.0.1:4840"),
         os.getenv("DB_NAME", "DB_RobotPos"),
@@ -49,14 +81,15 @@ else:
         _int_env("DB_NUMBER", 1),
         _int_env("DB_OFFSET", 0),
         POLL_MS,
+        allow_write=ALLOW_WRITE,
+        cmd_db_number=CMD_DB_NUMBER,
     )
-
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    log.info("Source %s, poll %s ms, J23 coupling %s (read-only)", PLC_SOURCE, POLL_MS, J23_COUPLING)
+    mode = f"WRITE ENABLED: target goes to DB{CMD_DB_NUMBER}" if ALLOW_WRITE else "read-only"
+    log.info("Source %s, poll %s ms, J23 coupling %s (%s)", PLC_SOURCE, POLL_MS, J23_COUPLING, mode)
     task = asyncio.create_task(reader.run())
     yield
     task.cancel()
@@ -82,6 +115,7 @@ async def health() -> dict:
         "poll_ms": POLL_MS,
         "source": reader.source_path,
         "node_ids": reader.node_ids,
+        "command": reader.command_state(),
     }
 
 
@@ -92,7 +126,36 @@ async def joints() -> dict:
 
 @app.get("/api/config")
 async def config() -> dict:
-    return {"j23_coupling": J23_COUPLING, "poll_ms": POLL_MS}
+    return {
+        "j23_coupling": J23_COUPLING,
+        "poll_ms": POLL_MS,
+        "write_enabled": ALLOW_WRITE,
+        "cmd_db": CMD_DB_NUMBER,
+        "limits_deg": LIMITS_DEG,
+    }
+
+
+class TargetRequest(BaseModel):
+    joints_deg: list[float]
+
+
+@app.post("/api/target")
+async def target(req: TargetRequest) -> dict:
+    """Send one target pose (pendant J1..J6, degrees) to the command DB of the PLC."""
+    if not ALLOW_WRITE:
+        raise HTTPException(403, "Запись в ПЛК выключена (ALLOW_WRITE=0)")
+    values = req.joints_deg
+    if len(values) != 6 or not all(math.isfinite(v) for v in values):
+        raise HTTPException(422, "Нужно ровно шесть чисел: J1..J6 в градусах")
+    values = [round(v, 4) for v in values]
+    for i, (v, (lower, upper)) in enumerate(zip(values, LIMITS_DEG), start=1):
+        if not lower <= v <= upper:
+            raise HTTPException(422, f"J{i} = {v}° вне пределов оси {lower}…{upper}°")
+    try:
+        cmd_id = await reader.send_target(values)
+    except CommandRefused as exc:
+        raise HTTPException(exc.http_status, str(exc))
+    return {"cmd_id": cmd_id, "joints_deg": values}
 
 
 @app.websocket("/ws")
@@ -100,7 +163,7 @@ async def ws(websocket: WebSocket) -> None:
     await websocket.accept()
     try:
         while True:
-            await websocket.send_json(reader.snapshot())
+            await websocket.send_json({**reader.snapshot(), "cmd": reader.command_state()})
             await asyncio.sleep(POLL_MS / 1000)
     except (WebSocketDisconnect, RuntimeError):
         pass  # the browser tab was closed

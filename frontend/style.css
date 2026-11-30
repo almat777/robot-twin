@@ -138,7 +138,7 @@ td.val { text-align: right; font-weight: 600; }
 .slider input { width: 100%; accent-color: var(--blue); }
 .slider output { text-align: right; }
 
-#zero {
+#zero, .btn {
   margin-top: 12px;
   padding: 6px 12px;
   font: inherit;
@@ -148,6 +148,48 @@ td.val { text-align: right; font-weight: 600; }
   border: 1px solid var(--blue);
   cursor: pointer;
 }
+
+.btn.primary { color: #fff; background: var(--blue); }
+.btn:disabled { color: var(--muted); background: #fff; border-color: var(--line); cursor: not-allowed; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Target rows: axis name, angle now, target number, target slider. */
+.trow {
+  display: grid;
+  grid-template-columns: 24px 64px 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.trow.thead { color: var(--muted); }
+.trow .now, .trow.thead span { text-align: right; }
+.trow input[type="number"] {
+  width: 100%;
+  padding: 2px 4px;
+  font: inherit;
+  text-align: right;
+  color: var(--blue);
+  border: 1px solid var(--line);
+}
+.trow input[type="range"] { width: 100%; accent-color: var(--blue); }
+
+#target-confirm {
+  margin-top: 12px;
+  padding: 8px;
+  border: 1px solid var(--red);
+  font-size: var(--fs-small);
+}
+
+#target-confirm p { margin: 0; }
+#target-note, #target-result { margin: 8px 0; }
+#target-result.ok { color: var(--green); }
+#target-result.bad { color: var(--red); }
+#robot-state.ok { color: var(--green); }
+#robot-state.bad { color: var(--red); }
+#robot-state.move { color: var(--blue); }
 
 @media (max-width: 760px) {
   body { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }

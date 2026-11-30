@@ -1,4 +1,6 @@
-// Robot twin page: 3D scene + joint panel. Read-only view, nothing is sent to the PLC.
+// Robot twin page: 3D scene + joint panel.
+// The only thing this page can send to the PLC is one target pose, by the button
+// "Отправить цель в ПЛК" after a confirmation, and only when the server has ALLOW_WRITE=1.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import URDFLoader from 'urdf-loader';
@@ -16,6 +18,13 @@ const state = {
   demoManual: null,  // null = automatic (demo while the PLC is offline), true/false = chosen by the user
   demo: [0, 0, 0, 0, 0, 0],
   robot: null,
+  ghost: null,         // second, blue transparent copy of the robot: the target pose
+  targetOn: false,     // the target model and its controls are shown
+  target: [0, 0, 0, 0, 0, 0],  // target pose, pendant J1..J6, degrees
+  writeEnabled: false, // the server allows sending a target (ALLOW_WRITE=1)
+  cmdDb: null,         // number of the command DB, for messages
+  cmd: null,           // command channel state from the server: ok, cmd_id, ready, busy, done, fault
+  sending: false,
 };
 
 const el = (id) => document.getElementById(id);
@@ -90,6 +99,7 @@ manager.onLoad = () => {
   el('loading').hidden = true;
   applyPose();
   frameRobot();
+  loadGhost();
 };
 manager.onError = (url) => {
   el('loading').textContent = `Не удалось загрузить ${url}`;
@@ -102,8 +112,29 @@ new URDFLoader(manager).load(URDF_URL, (robot) => {
   JOINTS.forEach((name) => { robot.joints[name].ignoreLimits = true; });
   world.add(robot);
   buildSliders();
+  buildTargetRows();
   applyPose();
 });
+
+// The target model: the same URDF again, painted blue and transparent, hidden until asked for.
+const ghostManager = new THREE.LoadingManager();
+const ghostMaterial = new THREE.MeshStandardMaterial({
+  color: 0x1565c0, transparent: true, opacity: 0.35, depthWrite: false,
+});
+ghostManager.onLoad = () => {
+  if (!state.ghost) return;
+  state.ghost.traverse((obj) => { if (obj.isMesh) obj.material = ghostMaterial; });
+  world.add(state.ghost);
+  applyTarget();
+};
+// Called after the main robot is complete. Loading both at once would share the mesh requests,
+// and this manager would report "loaded" before the meshes of the target model arrive.
+function loadGhost() {
+  new URDFLoader(ghostManager).load(URDF_URL, (ghost) => {
+    JOINTS.forEach((name) => { ghost.joints[name].ignoreLimits = true; });
+    state.ghost = ghost;
+  });
+}
 
 // ---------- pose ----------
 const isDemo = () => (state.demoManual !== null ? state.demoManual : !state.online);
@@ -128,6 +159,166 @@ function applyPose() {
     JOINTS.forEach((name, i) => state.robot.setJointValue(name, model[i] * DEG));
   }
 }
+
+// ---------- target pose ----------
+const limitsDeg = (i) => {
+  const limit = state.robot.joints[JOINTS[i]].limit;
+  return [Math.round(limit.lower / DEG), Math.round(limit.upper / DEG)];
+};
+
+function applyTarget() {
+  if (!state.ghost) return;
+  state.ghost.visible = state.targetOn;
+  const t = state.target;
+  const model = [t[0], t[1], t[2] + state.k * t[1], t[3], t[4], t[5]];
+  JOINTS.forEach((name, i) => state.ghost.setJointValue(name, model[i] * DEG));
+}
+
+function setTarget(i, value) {
+  if (!state.robot) return;  // the limits come from the model, wait until it is loaded
+  const [lower, upper] = limitsDeg(i);
+  const v = Number.isFinite(value) ? Math.min(upper, Math.max(lower, value)) : state.target[i];
+  state.target[i] = Math.round(v * 10) / 10;
+  hideConfirm();  // a confirmation is valid only for the values that were on the screen
+  setResult('', '');
+  syncTargetRows();
+  applyTarget();
+}
+
+function buildTargetRows() {
+  const box = el('target-rows');
+  box.innerHTML = '<div class="trow thead"><span></span><span>Сейчас</span><span>Цель</span><span></span></div>';
+  JOINTS.forEach((name, i) => {
+    const [lower, upper] = limitsDeg(i);
+    const row = document.createElement('div');
+    row.className = 'trow';
+    const number = document.createElement('input');
+    number.type = 'number';
+    number.min = lower;
+    number.max = upper;
+    number.step = 0.1;
+    number.title = `Угол цели для оси J${i + 1} в градусах, допустимо от ${lower} до ${upper}, как на пульте робота`;
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = lower;
+    range.max = upper;
+    range.step = 0.1;
+    range.title = `Ползунок цели для оси J${i + 1}: двигает только синюю модель, настоящий робот остаётся на месте`;
+    number.addEventListener('change', () => setTarget(i, Number(number.value)));
+    range.addEventListener('input', () => setTarget(i, Number(range.value)));
+    const now = document.createElement('span');
+    now.className = 'now';
+    row.append(`J${i + 1}`, now, number, range);
+    box.appendChild(row);
+  });
+  syncTargetRows();
+  updateTarget();
+}
+
+function syncTargetRows() {
+  document.querySelectorAll('#target-rows .trow:not(.thead)').forEach((row, i) => {
+    row.querySelector('input[type="number"]').value = state.target[i].toFixed(1);
+    row.querySelector('input[type="range"]').value = state.target[i];
+  });
+}
+
+// Why the target cannot be sent right now; an empty string means it can.
+function sendBlockReason() {
+  if (!state.writeEnabled) return 'Запись в ПЛК выключена: в .env нужно ALLOW_WRITE=1';
+  if (!state.wsUp) return 'Нет связи с сервером';
+  if (!state.online) return 'ПЛК не на связи';
+  if (!state.cmd || !state.cmd.ok) return `Блок команды DB${state.cmdDb} в ПЛК не читается`;
+  if (state.cmd.fault) return 'Робот в аварии: сначала сбросьте её';
+  if (state.cmd.busy) return 'Робот едет: дождитесь остановки';
+  return '';
+}
+
+// Result of the last send; stays on the screen until the target is changed.
+function setResult(text, kind) {
+  const result = el('target-result');
+  result.textContent = text;
+  result.className = `hint ${kind || ''}`;
+  result.hidden = !text;
+}
+
+function hideConfirm() {
+  el('target-confirm').hidden = true;
+}
+
+function updateTarget() {
+  el('target-box').hidden = !state.targetOn;
+  if (!state.targetOn) return;
+  document.querySelectorAll('#target-rows .now').forEach((span, i) => {
+    span.textContent = state.live && state.online ? fmt(state.live[i]) : '—';
+  });
+
+  const reason = sendBlockReason();
+  el('target-send').disabled = Boolean(reason) || state.sending;
+  if (reason) hideConfirm();
+  el('target-note').textContent = reason;
+  el('target-note').hidden = !reason;
+
+  const robot = el('robot-state');
+  const cmd = state.cmd && state.cmd.ok && state.online ? state.cmd : null;
+  let text = 'нет данных';
+  let cls = '';
+  if (cmd) {
+    if (cmd.fault) { text = 'авария'; cls = 'bad'; }
+    else if (cmd.busy) { text = 'едет'; cls = 'move'; }
+    else if (cmd.done) { text = 'на месте'; cls = 'ok'; }
+    else if (cmd.ready) { text = 'готов'; cls = 'ok'; }
+    else text = 'не готов';
+  }
+  robot.textContent = text;
+  robot.className = cls;
+  el('cmd-id').textContent = cmd ? `№ ${cmd.cmd_id}` : '—';
+}
+
+el('target-on').addEventListener('change', (e) => {
+  state.targetOn = e.target.checked;
+  if (state.targetOn && state.robot) {
+    // Start the target from the pose drawn now, so the blue model appears on top of the robot.
+    const j = currentJoints();
+    if (j) j.forEach((v, i) => setTarget(i, v));
+  }
+  updateTarget();
+  applyTarget();
+});
+
+el('target-copy').addEventListener('click', () => {
+  const j = currentJoints();
+  if (j) j.forEach((v, i) => setTarget(i, v));
+});
+
+el('target-send').addEventListener('click', () => {
+  if (sendBlockReason()) return;
+  const list = state.target.map((v, i) => `J${i + 1} ${v.toFixed(1)}°`).join(', ');
+  el('target-confirm-text').textContent = `Отправить в ПЛК цель: ${list}? Робот может начать движение.`;
+  el('target-confirm').hidden = false;
+});
+
+el('target-no').addEventListener('click', hideConfirm);
+
+el('target-yes').addEventListener('click', async () => {
+  hideConfirm();
+  if (sendBlockReason() || state.sending) return;
+  state.sending = true;
+  updateTarget();
+  try {
+    const response = await fetch('api/target', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ joints_deg: state.target }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) setResult(`Цель отправлена в ПЛК, команда № ${body.cmd_id}`, 'ok');
+    else setResult(`Не отправлено: ${body.detail || `ошибка ${response.status}`}`, 'bad');
+  } catch (err) {
+    setResult('Не отправлено: нет связи с сервером', 'bad');
+  }
+  state.sending = false;
+  updateTarget();
+});
 
 // ---------- panel ----------
 const tbody = document.querySelector('#joints tbody');
@@ -197,6 +388,7 @@ function setCoupling(k) {
     b.classList.toggle('on', Number(b.dataset.k) === k);
   });
   applyPose();
+  applyTarget();
 }
 
 document.querySelectorAll('#coupling button').forEach((b) => {
@@ -230,13 +422,16 @@ function connect() {
     state.online = Boolean(msg.online);
     state.live = Array.isArray(msg.joints_deg) ? msg.joints_deg : null;
     state.lastT = msg.t;
+    state.cmd = msg.cmd || null;
     updateStatus();
+    updateTarget();
     if (!isDemo()) applyPose();
   };
   ws.onclose = () => {
     state.wsUp = false;
     state.online = false;
     updateStatus();
+    updateTarget();
     applyPose();
     setTimeout(connect, 2000);
   };
@@ -246,6 +441,11 @@ async function start() {
   try {
     const cfg = await (await fetch('api/config')).json();
     if ([-1, 0, 1].includes(cfg.j23_coupling)) state.k = cfg.j23_coupling;
+    state.writeEnabled = Boolean(cfg.write_enabled);
+    state.cmdDb = cfg.cmd_db;
+    if (state.writeEnabled) {
+      el('mode-sub').textContent = `Цифровой двойник, отправка цели в ПЛК включена (DB${cfg.cmd_db})`;
+    }
   } catch (err) {
     // The default k = 1 stays; the WebSocket status shows that the server is unreachable.
   }

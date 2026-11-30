@@ -23,7 +23,7 @@
 
   <aside id="panel">
     <h1>FANUC R-2000iC/210F</h1>
-    <p class="sub">Цифровой двойник, только чтение из ПЛК</p>
+    <p class="sub" id="mode-sub">Цифровой двойник, только чтение из ПЛК</p>
 
     <section>
       <div id="link" class="link bad" title="Показывает, приходят ли сейчас свежие углы осей из ПЛК через сервер этой страницы">
@@ -44,6 +44,35 @@
       </table>
       <div class="row small" title="Угол, который подан на третье звено 3D-модели после поправки J2/J3">
         <span>Звено 3 модели</span><b id="j3-model">—</b>
+      </div>
+    </section>
+
+    <section>
+      <h2>Цель для робота</h2>
+      <label class="check" title="Показывает синюю полупрозрачную модель цели и её ползунки; настоящий робот при этом остаётся на месте">
+        <input type="checkbox" id="target-on"> Показать цель (синяя модель)
+      </label>
+      <div id="target-box" hidden>
+        <div id="target-rows" title="Слева угол оси сейчас по данным ПЛК, справа угол цели: число или ползунок в пределах оси"></div>
+        <div class="btns">
+          <button type="button" id="target-copy" class="btn" title="Ставит синюю модель цели в ту же позу, в которой робот нарисован на экране сейчас">Цель = текущая поза</button>
+          <button type="button" id="target-send" class="btn primary" title="Записывает шесть углов цели в блок команды ПЛК; после проверки в ПЛК робот поедет в эту позу">Отправить цель в ПЛК</button>
+        </div>
+        <div id="target-confirm" hidden>
+          <p id="target-confirm-text"></p>
+          <div class="btns">
+            <button type="button" id="target-yes" class="btn primary" title="Подтверждает отправку показанных углов цели в ПЛК, после этого робот может начать движение">Да, отправить</button>
+            <button type="button" id="target-no" class="btn" title="Отменяет отправку: в ПЛК ничего не записывается, цель на экране остаётся как была">Нет</button>
+          </div>
+        </div>
+        <p id="target-note" class="hint" hidden></p>
+        <p id="target-result" class="hint" hidden></p>
+        <div class="row" title="Состояние робота по битам Ready, Busy, Done и Fault, которые программа ПЛК пишет в блок команды">
+          <span>Робот</span><b id="robot-state">—</b>
+        </div>
+        <div class="row" title="Номер последней команды CmdId в блоке команды ПЛК: растёт на единицу при каждой отправке цели">
+          <span>Последняя команда</span><b id="cmd-id">—</b>
+        </div>
       </div>
     </section>
 

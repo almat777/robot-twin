@@ -1,12 +1,20 @@
-"""Background readers of the robot joint angles from the PLC.
+"""Background readers of the robot joint angles from the PLC, and one guarded write point.
 
-STRICTLY READ-ONLY: the readers only connect and read (OPC UA browse/read, S7 db_read).
-There is no code path here that writes anything to the PLC.
+READ-ONLY BY DEFAULT: the readers only connect and read (OPC UA browse/read, S7 db_read).
+
+The single place that writes to the PLC is S7Reader.send_target(). It works only when
+ALLOW_WRITE=1 and writes exactly 28 bytes of the command DB (DB_RobotCmd):
+  bytes 0..23   Target : Array[1..6] of Real   target joint angles, degrees (pendant J1..J6)
+  bytes 24..27  CmdId  : DInt                  incremented on every send, the PLC reacts to a change
+Nothing else is ever written. The PLC logic decides whether the robot may move.
+The status byte 28 is written by the PLC logic and only read here:
+  28.0 Ready, 28.1 Busy, 28.2 Done, 28.3 Fault
 
 Two sources, chosen by PLC_SOURCE:
   s7     - S7 protocol (port 102), reads 6 x Real from a non-optimized DB by number and offset.
            Needs "Permit access with PUT/GET" in the CPU. This is the way for the S7-1200 stand.
   opcua  - OPC UA, finds J1..J6 by browsing (S7-1500 DataBlocksGlobal or an S7-1200 Server interface).
+           Read-only: sending a target is not available in this mode.
 """
 import asyncio
 import logging
@@ -20,6 +28,18 @@ RECONNECT_S = 2.0      # pause before the next connection attempt
 NODES_RETRY_S = 10.0   # pause when the PLC answers but the data is not published
 CONNECT_TIMEOUT_S = 5  # OPC UA request timeout
 READ_TIMEOUT_S = 2.0   # one poll must answer within this time
+
+CMD_WRITE_LEN = 28     # Target (6 x Real) + CmdId (DInt): the only bytes this program writes
+CMD_READ_LEN = 30      # the same plus the status byte and one pad byte
+ST_READY, ST_BUSY, ST_DONE, ST_FAULT = 0x01, 0x02, 0x04, 0x08
+
+
+class CommandRefused(Exception):
+    """The target was not sent. http_status tells the API which answer to give."""
+
+    def __init__(self, http_status: int, message: str):
+        super().__init__(message)
+        self.http_status = http_status
 
 
 class BaseReader:
@@ -43,6 +63,13 @@ class BaseReader:
 
     def snapshot(self) -> dict:
         return {"t": self.last_t, "joints_deg": self.joints_deg, "online": self.online}
+
+    def command_state(self) -> dict:
+        """State of the command channel for the page. Readers without it report it as off."""
+        return {"enabled": False, "ok": False, "error": None}
+
+    async def send_target(self, target: list) -> int:
+        raise CommandRefused(403, "Отправка цели работает только в режиме PLC_SOURCE=s7")
 
     def _store(self, values) -> None:
         joints = [round(float(v), 4) for v in values]
@@ -84,30 +111,126 @@ class S7Reader(BaseReader):
     """Reads J1..J6 (6 x Real, big-endian, degrees) from DB<number> at a byte offset."""
     kind = "s7"
 
-    def __init__(self, ip: str, rack: int, slot: int, db_number: int, db_offset: int, poll_ms: int):
+    def __init__(self, ip: str, rack: int, slot: int, db_number: int, db_offset: int, poll_ms: int,
+                 allow_write: bool = False, cmd_db_number: int = 3):
         super().__init__(poll_ms)
         self.ip, self.rack, self.slot = ip, rack, slot
         self.db_number, self.db_offset = db_number, db_offset
         self.source_path = f"s7://{ip} rack {rack} slot {slot}, DB{db_number} from byte {db_offset}, 6 x Real"
         self.node_ids = [f"DB{db_number}.DBD{db_offset + 4 * i}" for i in range(6)]
+        self.allow_write = bool(allow_write)
+        self.cmd_db = cmd_db_number
+        self.cmd = None          # last reading of the command DB, see _parse_cmd
+        self.cmd_error = None    # why the command DB cannot be read
+        self._client = None      # the connected client of the current session
+        self._lock = asyncio.Lock()  # one request to the PLC at a time: the client is not thread-safe
+        self._broken = False     # a request timed out, the session must be reopened
+
+    def command_state(self) -> dict:
+        state = {"enabled": self.allow_write, "db": self.cmd_db,
+                 "ok": self.cmd is not None, "error": self.cmd_error}
+        if self.cmd:
+            state.update(self.cmd)
+        return state
+
+    @staticmethod
+    def _parse_cmd(data: bytes) -> dict:
+        target = struct.unpack(">6f", data[:24])
+        cmd_id, status = struct.unpack(">iB", data[24:29])
+        return {
+            "target_deg": [round(v, 4) if math.isfinite(v) else None for v in target],
+            "cmd_id": cmd_id,
+            "ready": bool(status & ST_READY),
+            "busy": bool(status & ST_BUSY),
+            "done": bool(status & ST_DONE),
+            "fault": bool(status & ST_FAULT),
+        }
+
+    async def _request(self, func, *args):
+        """One blocking snap7 call in a thread. A timeout leaves the client unusable."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(func, *args), READ_TIMEOUT_S)
+        except TimeoutError:
+            self._broken = True
+            raise
+
+    async def _read_cmd(self, client) -> None:
+        try:
+            data = bytes(await self._request(client.db_read, self.cmd_db, 0, CMD_READ_LEN))
+            self.cmd, self.cmd_error = self._parse_cmd(data), None
+        except TimeoutError:
+            raise
+        except Exception as exc:  # the DB does not exist, is too short or is optimized
+            error = f"DB{self.cmd_db} cannot be read: {type(exc).__name__}: {exc}"
+            if error != self.cmd_error:
+                log.warning("Command DB: %s", error)
+            self.cmd, self.cmd_error = None, error
+
+    async def send_target(self, target: list) -> int:
+        """Write Target and CmdId to the command DB. Returns the new CmdId.
+
+        This is the only code path that writes to the PLC. The caller has already checked
+        that the six values are finite numbers inside the joint limits.
+        """
+        if not self.allow_write:
+            raise CommandRefused(403, "Запись в ПЛК выключена (ALLOW_WRITE=0)")
+        client = self._client
+        if client is None or not self.online:
+            raise CommandRefused(409, "ПЛК не на связи")
+        async with self._lock:
+            if self._client is not client or self._broken:
+                raise CommandRefused(409, "ПЛК не на связи")
+            try:
+                head = bytes(await self._request(client.db_read, self.cmd_db, 0, CMD_READ_LEN))
+                now = self._parse_cmd(head)
+                if now["busy"]:
+                    raise CommandRefused(409, "Робот едет (Busy): дождитесь остановки")
+                if now["fault"]:
+                    raise CommandRefused(409, "Робот в аварии (Fault): сначала сбросьте её")
+                cmd_id = now["cmd_id"] + 1 if 0 <= now["cmd_id"] < 2**31 - 1 else 1
+                payload = struct.pack(">6fi", *target, cmd_id)
+                assert len(payload) == CMD_WRITE_LEN
+                # THE ONLY WRITE TO THE PLC IN THIS PROGRAM: 28 bytes of the command DB.
+                await self._request(client.db_write, self.cmd_db, 0, bytearray(payload))
+                back = bytes(await self._request(client.db_read, self.cmd_db, 0, CMD_WRITE_LEN))
+            except CommandRefused:
+                raise
+            except TimeoutError:
+                raise CommandRefused(504, "ПЛК не ответил вовремя; перед повтором проверьте блок команды в TIA")
+            except Exception as exc:  # the DB does not exist, PUT/GET is off ...
+                raise CommandRefused(502, f"ПЛК отклонил запрос к DB{self.cmd_db}: {type(exc).__name__}: {exc}")
+            if back != payload:
+                raise CommandRefused(502, f"В DB{self.cmd_db} после записи лежит не то, что отправлено")
+            self.cmd = {**now, "target_deg": [round(v, 4) for v in struct.unpack(">6f", payload[:24])],
+                        "cmd_id": cmd_id}
+            log.info("Target sent to DB%s: CmdId %s, J1..J6 = %s", self.cmd_db, cmd_id, self.cmd["target_deg"])
+            return cmd_id
 
     async def _session(self) -> None:
         from snap7.client import Client  # imported here so the OPC UA mode does not need it
 
         client = Client()
         await asyncio.to_thread(client.connect, self.ip, self.rack, self.slot)
+        self._broken = False
+        self._client = client
         try:
             if not self._last_logged_error:
                 log.info("S7 connected, reading %s", ", ".join(self.node_ids))
             while True:
                 started = time.monotonic()
-                # db_read is the only PLC call in this loop: a pure read of 24 bytes.
-                data = await asyncio.wait_for(
-                    asyncio.to_thread(client.db_read, self.db_number, self.db_offset, 24), READ_TIMEOUT_S)
-                self._store(struct.unpack(">6f", bytes(data)))
+                async with self._lock:
+                    if self._broken:
+                        raise ConnectionError("an S7 request timed out, reconnecting")
+                    # Pure reads: 24 bytes of the joints and, when sending is enabled, the command DB.
+                    data = await self._request(client.db_read, self.db_number, self.db_offset, 24)
+                    self._store(struct.unpack(">6f", bytes(data)))
+                    if self.allow_write:
+                        await self._read_cmd(client)
                 await asyncio.sleep(max(0.0, self.poll_s - (time.monotonic() - started)))
         finally:
+            self._client = None
             self.connected = False
+            self.cmd = None
             try:
                 await asyncio.wait_for(asyncio.to_thread(client.disconnect), 3)
             except Exception:  # the link is already gone
