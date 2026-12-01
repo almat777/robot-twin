@@ -19,6 +19,10 @@ services:
       DB_OFFSET: ${DB_OFFSET:-0}
       OPCUA_URL: ${OPCUA_URL:-opc.tcp://192.168.0.1:4840}
       DB_NAME: ${DB_NAME:-DB_RobotPos}
+      # PLC_SOURCE=snpx: straight from the FANUC controller (option HMI Device (SNPX)), read-only.
+      ROBOT_IP: ${ROBOT_IP:-}
+      SNPX_PORT: ${SNPX_PORT:-18245}
+      SNPX_POS_ADDR: ${SNPX_POS_ADDR:-10001}
       # Sending a target pose to the PLC. Off unless .env says ALLOW_WRITE=1.
       ALLOW_WRITE: ${ALLOW_WRITE:-0}
       CMD_DB_NUMBER: ${CMD_DB_NUMBER:-3}

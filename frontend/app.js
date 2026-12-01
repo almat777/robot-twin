@@ -23,6 +23,7 @@ const state = {
   target: [0, 0, 0, 0, 0, 0],  // target pose, pendant J1..J6, degrees
   writeEnabled: false, // the server allows sending a target (ALLOW_WRITE=1)
   cmdDb: null,         // number of the command DB, for messages
+  direct: false,       // angles come straight from the robot (PLC_SOURCE=snpx), not from the PLC
   cmd: null,           // command channel state from the server: ok, cmd_id, ready, busy, done, fault
   sending: false,
 };
@@ -224,6 +225,7 @@ function syncTargetRows() {
 
 // Why the target cannot be sent right now; an empty string means it can.
 function sendBlockReason() {
+  if (state.direct) return 'В режиме чтения напрямую из робота (SNPX) отправка цели пока не сделана';
   if (!state.writeEnabled) return 'Запись в ПЛК выключена: в .env нужно ALLOW_WRITE=1';
   if (!state.wsUp) return 'Нет связи с сервером';
   if (!state.online) return 'ПЛК не на связи';
@@ -363,9 +365,10 @@ function syncSliders() {
 
 function updateStatus() {
   const link = el('link');
-  let text = 'Нет связи с ПЛК';
+  // In the snpx mode the angles come straight from the robot controller, not from the PLC.
+  let text = state.direct ? 'Нет связи с роботом' : 'Нет связи с ПЛК';
   if (!state.wsUp) text = 'Нет связи с сервером';
-  else if (state.online) text = 'ПЛК на связи';
+  else if (state.online) text = state.direct ? 'Робот на связи' : 'ПЛК на связи';
   link.className = `link ${state.wsUp && state.online ? 'ok' : 'bad'}`;
   el('link-text').textContent = text;
 
@@ -375,7 +378,7 @@ function updateStatus() {
 
   const demo = isDemo();
   const source = el('source');
-  source.textContent = demo ? 'демо (ползунки)' : 'ПЛК';
+  source.textContent = demo ? 'демо (ползунки)' : (state.direct ? 'робот (SNPX)' : 'ПЛК');
   source.className = demo ? 'demo' : 'live';
   el('demo').checked = demo;
   el('sliders').hidden = !demo;
@@ -443,6 +446,11 @@ async function start() {
     if ([-1, 0, 1].includes(cfg.j23_coupling)) state.k = cfg.j23_coupling;
     state.writeEnabled = Boolean(cfg.write_enabled);
     state.cmdDb = cfg.cmd_db;
+    state.direct = cfg.plc_source === 'snpx';
+    if (state.direct) {
+      el('mode-sub').textContent = 'Цифровой двойник, чтение напрямую из робота (SNPX)';
+      el('last-label').textContent = 'Последнее значение из робота';
+    }
     if (state.writeEnabled) {
       el('mode-sub').textContent = `Цифровой двойник, отправка цели в ПЛК включена (DB${cfg.cmd_db})`;
     }

@@ -1,4 +1,4 @@
-"""Robot twin backend: reads J1..J6 from the PLC and serves the web page.
+"""Robot twin backend: reads J1..J6 from the PLC (or straight from the robot) and serves the web page.
 
 Read-only by default. With ALLOW_WRITE=1 (S7 mode only) the page may send one target pose
 to the command DB; see S7Reader.send_target in plc.py, the single write point.
@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .plc import CommandRefused, OpcUaReader, S7Reader
+from .plc import CommandRefused, OpcUaReader, S7Reader, SnpxReader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("asyncua").setLevel(logging.ERROR)
@@ -70,9 +70,19 @@ if PLC_SOURCE == "opcua":
         os.getenv("DB_NAME", "DB_RobotPos"),
         POLL_MS,
     )
+elif PLC_SOURCE == "snpx":
+    if ALLOW_WRITE:
+        log.warning("ALLOW_WRITE works only with PLC_SOURCE=s7; sending a target stays off")
+        ALLOW_WRITE = False
+    reader = SnpxReader(
+        os.getenv("ROBOT_IP", "").strip(),
+        _int_env("SNPX_PORT", 18245),
+        _int_env("SNPX_POS_ADDR", 10001),
+        POLL_MS,
+    )
 else:
     if PLC_SOURCE != "s7":
-        log.warning("PLC_SOURCE must be s7 or opcua; using s7")
+        log.warning("PLC_SOURCE must be s7, snpx or opcua; using s7")
         PLC_SOURCE = "s7"
     reader = S7Reader(
         os.getenv("PLC_IP", "192.168.0.1"),
@@ -129,6 +139,7 @@ async def config() -> dict:
     return {
         "j23_coupling": J23_COUPLING,
         "poll_ms": POLL_MS,
+        "plc_source": PLC_SOURCE,
         "write_enabled": ALLOW_WRITE,
         "cmd_db": CMD_DB_NUMBER,
         "limits_deg": LIMITS_DEG,

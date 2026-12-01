@@ -10,9 +10,11 @@ Nothing else is ever written. The PLC logic decides whether the robot may move.
 The status byte 28 is written by the PLC logic and only read here:
   28.0 Ready, 28.1 Busy, 28.2 Done, 28.3 Fault
 
-Two sources, chosen by PLC_SOURCE:
+Three sources, chosen by PLC_SOURCE:
   s7     - S7 protocol (port 102), reads 6 x Real from a non-optimized DB by number and offset.
            Needs "Permit access with PUT/GET" in the CPU. This is the way for the S7-1200 stand.
+  snpx   - straight from the FANUC controller (option HMI Device (SNPX), TCP 18245), no PLC.
+           Read-only: sending a target is not available in this mode.
   opcua  - OPC UA, finds J1..J6 by browsing (S7-1500 DataBlocksGlobal or an S7-1200 Server interface).
            Read-only: sending a target is not available in this mode.
 """
@@ -78,7 +80,7 @@ class BaseReader:
         self.joints_deg = joints
         self.last_t = time.time()
         if not self.connected:
-            log.info("PLC online (%s)", self.source_path)
+            log.info("Source online (%s)", self.source_path)
         self.connected = True
         self.error = None
         self._last_logged_error = None
@@ -101,7 +103,7 @@ class BaseReader:
                 delay = self._retry_delay(exc)
                 self.error = f"{type(exc).__name__}: {exc}"
                 if self.error != self._last_logged_error:
-                    log.warning("PLC offline: %s (retry every %.0f s)", self.error, delay)
+                    log.warning("Source offline: %s (retry every %.0f s)", self.error, delay)
                     self._last_logged_error = self.error
             self.connected = False
             await asyncio.sleep(delay)
@@ -235,6 +237,43 @@ class S7Reader(BaseReader):
                 await asyncio.wait_for(asyncio.to_thread(client.disconnect), 3)
             except Exception:  # the link is already gone
                 pass
+
+
+class SnpxReader(BaseReader):
+    """Reads J1..J6 straight from the FANUC controller over SNPX (option R553), no PLC involved.
+
+    Read-only: the client in snpx.py has no write function. The robot must have one $SNPX_ASG
+    slot with $VAR_NAME POS[G1:0], $SIZE 50, $MULTIPLY 0 at $ADDRESS = pos_address.
+    """
+    kind = "snpx"
+
+    def __init__(self, ip: str, port: int, pos_address: int, poll_ms: int):
+        super().__init__(poll_ms)
+        self.ip, self.port, self.pos_address = ip, port, pos_address
+        first = pos_address + 26  # word 27 of the position block is J1
+        self.source_path = (f"snpx://{ip}:{port}, POS[G1:0] at %R{pos_address}, "
+                            f"J1..J6 = %R{first}..%R{first + 11} (6 x float32)")
+        self.node_ids = [f"%R{first + 2 * i}" for i in range(6)]
+
+    async def _session(self) -> None:
+        from .snpx import SnpxClient, read_joints_deg
+
+        if not self.ip:
+            raise ValueError("ROBOT_IP is not set")
+        client = SnpxClient(self.ip, self.port, timeout=READ_TIMEOUT_S)
+        await asyncio.wait_for(asyncio.to_thread(client.connect), CONNECT_TIMEOUT_S)
+        try:
+            if not self._last_logged_error:
+                log.info("SNPX connected, reading %s", ", ".join(self.node_ids))
+            while True:
+                started = time.monotonic()
+                # The socket has its own timeout, so the thread always returns.
+                values = await asyncio.to_thread(read_joints_deg, client, self.pos_address)
+                self._store(values)
+                await asyncio.sleep(max(0.0, self.poll_s - (time.monotonic() - started)))
+        finally:
+            self.connected = False
+            client.close()
 
 
 class OpcUaReader(BaseReader):
