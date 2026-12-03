@@ -50,6 +50,14 @@ class SnpxClient:
             sock.close()
             raise
         self._sock, self._seq = sock, 0
+        try:
+            # The first request of a session is only acknowledged: the controller answers it with
+            # a short reply that carries no data (seen on an R-30iB Plus, V9.40, 03.12.2026).
+            # Spend one read of %R1 on it, so every later read returns data.
+            self._exchange(1, 1)
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         sock, self._sock = self._sock, None
@@ -65,6 +73,18 @@ class SnpxClient:
             raise SnpxError("not connected")
         if not 1 <= count <= MAX_READ_WORDS or not 1 <= address <= 65535 - count:
             raise ValueError(f"bad %R range: address {address}, count {count}")
+        reply, body = self._exchange(address, count)
+        kind, want = reply[31], 2 * count
+        if kind == _MSG_EXTENDED_REPLY:
+            if len(body) != want:
+                raise SnpxError(f"asked for {want} bytes, the robot sent {len(body)}")
+            return body
+        if kind == _MSG_SHORT_REPLY and not body and want <= 6:
+            return bytes(reply[44:44 + want])
+        raise SnpxError(f"unexpected reply type {kind:02X}, text length {len(body)}")
+
+    def _exchange(self, address: int, count: int):
+        """Send one read request (service 0x04, %R words) and return (reply header, data after it)."""
         self._seq = self._seq % 255 + 1
         head = bytearray(HEADER_LEN)
         head[0] = 0x02                    # request
@@ -83,17 +103,13 @@ class SnpxClient:
         if reply[0] != 0x03 or reply[2] != self._seq:
             raise SnpxError(f"unexpected reply header: {reply.hex()}")
         text_len = struct.unpack_from("<H", reply, 4)[0]
-        kind, want = reply[31], 2 * count
-        if kind == _MSG_ERROR_REPLY:
+        if text_len > 2 * MAX_READ_WORDS:
+            raise SnpxError(f"unexpected reply header: {reply.hex()}")
+        body = self._recv_exact(self._sock, text_len) if text_len else b""
+        if reply[31] == _MSG_ERROR_REPLY:
             raise SnpxError(f"the robot refused the read of %R{address} x {count} words "
                             f"(status {reply[42]:02X} {reply[43]:02X})")
-        if kind == _MSG_EXTENDED_REPLY:
-            if text_len != want:
-                raise SnpxError(f"asked for {want} bytes, the robot sent {text_len}")
-            return self._recv_exact(self._sock, text_len)
-        if kind == _MSG_SHORT_REPLY and text_len == 0 and want <= 6:
-            return bytes(reply[44:44 + want])
-        raise SnpxError(f"unexpected reply type {kind:02X}, text length {text_len}")
+        return reply, body
 
     @staticmethod
     def _recv_exact(sock: socket.socket, n: int) -> bytes:
