@@ -112,6 +112,14 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="robot-twin", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def revalidate_page_files(request, call_next):
+    """Make the browser ask before reusing a page file, so an updated page shows at once."""
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
 @app.get("/api/health")
 async def health() -> dict:
     snap = reader.snapshot()

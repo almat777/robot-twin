@@ -35,10 +35,14 @@ const fmt = (v) => (v === null || v === undefined ? '—' : v.toFixed(3));
 const viewport = el('viewport');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 viewport.appendChild(renderer.domElement);
 
+const BACKGROUND = 0xe9edf2;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xe9edf2);
+scene.background = new THREE.Color(BACKGROUND);
+scene.fog = new THREE.Fog(BACKGROUND, 14, 34);  // the floor fades into the background far away
 
 const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 100);
 camera.position.set(4.5, 3.0, 4.5);
@@ -47,10 +51,55 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.2, 0);
 controls.enableDamping = true;
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a96a3, 2.2));
-const sun = new THREE.DirectionalLight(0xffffff, 2.4);
-sun.position.set(4, 8, 5);
+// What the paint reflects: a plain room with a ceiling lamp and two wall lamps, drawn once
+// into an environment map. No picture file is needed.
+function studioEnvironment() {
+  const room = new THREE.Scene();
+  const lamp = (intensity) => new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(intensity) });
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const walls = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: 0x3c4046, side: THREE.BackSide }));
+  walls.scale.set(20, 12, 20);
+  walls.position.y = 5;
+  room.add(walls);
+  const place = (intensity, x, y, z, sx, sy, sz) => {
+    const mesh = new THREE.Mesh(box, lamp(intensity));
+    mesh.position.set(x, y, z);
+    mesh.scale.set(sx, sy, sz);
+    room.add(mesh);
+  };
+  place(4.5, 0, 10.8, 0, 9, 0.2, 9);      // ceiling
+  place(2.2, -9.8, 5, 2, 0.2, 5, 8);       // left wall
+  place(1.2, 3, 5, -9.8, 9, 5, 0.2);       // back wall
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const texture = pmrem.fromScene(room, 0.04).texture;
+  pmrem.dispose();
+  return texture;
+}
+scene.environment = studioEnvironment();
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8a96a3, 0.3));
+// The main lamp; the only light that casts a shadow.
+const sun = new THREE.DirectionalLight(0xffffff, 1.7);
+sun.position.set(4, 9, 5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -4.5;
+sun.shadow.camera.right = 4.5;
+sun.shadow.camera.top = 4.5;
+sun.shadow.camera.bottom = -4.5;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 25;
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
+sun.shadow.radius = 5;
 scene.add(sun);
+
+// The floor shows only the shadow of the robot; the grid lies on top of it.
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: 0.28 }));
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -0.002;
+floor.receiveShadow = true;
+scene.add(floor);
 
 // Floor grid: 10 x 10 m, one cell = 0.5 m.
 scene.add(new THREE.GridHelper(10, 20, 0x8a96a3, 0xc5ccd4));
@@ -95,9 +144,79 @@ function frameRobot() {
 }
 
 // ---------- robot model ----------
+// Paint by the material name from the URDF. Colours are given as on the screen (sRGB).
+const PAINT = {
+  fanuc_yellow: new THREE.MeshPhysicalMaterial({
+    color: 0xf2b705, roughness: 0.45, metalness: 0, clearcoat: 0.4, clearcoatRoughness: 0.3,
+  }),
+  fanuc_gray40: new THREE.MeshStandardMaterial({ color: 0x5b6067, roughness: 0.62, metalness: 0.15 }),
+  fanuc_black: new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.38, metalness: 0.75 }),
+};
+const CREASE_ANGLE = 38 * DEG;
+
+// The STL parts come with one flat normal per triangle, so every facet is visible. Give each
+// corner the average normal of the neighbouring triangles that meet at less than `angle`:
+// curved surfaces become smooth, real edges stay sharp. The shape itself does not change.
+function smoothNormals(geometry, angle) {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry;
+  const pos = g.attributes.position;
+  const faces = pos.count / 3;
+  const cos = Math.cos(angle);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const weighted = [];  // face normal, length = twice the face area
+  const unit = [];
+  const facesAt = new Map();  // corner position -> faces that touch it
+  const key = (i) => `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
+  for (let f = 0; f < faces; f += 1) {
+    a.fromBufferAttribute(pos, 3 * f);
+    b.fromBufferAttribute(pos, 3 * f + 1);
+    c.fromBufferAttribute(pos, 3 * f + 2);
+    const n = b.sub(a).cross(c.sub(a)).clone();
+    weighted.push(n);
+    unit.push(n.clone().normalize());
+    for (let v = 0; v < 3; v += 1) {
+      const k = key(3 * f + v);
+      if (!facesAt.has(k)) facesAt.set(k, []);
+      facesAt.get(k).push(f);
+    }
+  }
+  const normals = new Float32Array(pos.count * 3);
+  const sum = new THREE.Vector3();
+  for (let f = 0; f < faces; f += 1) {
+    for (let v = 0; v < 3; v += 1) {
+      const i = 3 * f + v;
+      sum.copy(weighted[f]);
+      facesAt.get(key(i)).forEach((other) => {
+        if (other !== f && unit[other].dot(unit[f]) > cos) sum.add(weighted[other]);
+      });
+      if (sum.lengthSq() === 0) sum.set(0, 0, 1);
+      sum.normalize();
+      normals[3 * i] = sum.x;
+      normals[3 * i + 1] = sum.y;
+      normals[3 * i + 2] = sum.z;
+    }
+  }
+  g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  return g;
+}
+
+// Called when all parts of a model are loaded: smooth shading, paint, shadows.
+function dress(model, material) {
+  model.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.geometry = smoothNormals(obj.geometry, CREASE_ANGLE);
+    obj.material = material || PAINT[obj.material.name] || PAINT.fanuc_yellow;
+    obj.castShadow = !material;
+    obj.receiveShadow = !material;
+  });
+}
+
 const manager = new THREE.LoadingManager();
 manager.onLoad = () => {
   el('loading').hidden = true;
+  dress(state.robot);
   applyPose();
   frameRobot();
   loadGhost();
@@ -124,7 +243,7 @@ const ghostMaterial = new THREE.MeshStandardMaterial({
 });
 ghostManager.onLoad = () => {
   if (!state.ghost) return;
-  state.ghost.traverse((obj) => { if (obj.isMesh) obj.material = ghostMaterial; });
+  dress(state.ghost, ghostMaterial);  // blue, transparent, casts no shadow
   world.add(state.ghost);
   applyTarget();
 };
