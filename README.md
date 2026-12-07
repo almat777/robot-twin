@@ -191,7 +191,7 @@ docker compose exec robot-twin python tools/check_s7.py
 ```
 app/            сервер (FastAPI, python-snap7, asyncua); единственная запись в ПЛК: S7Reader.send_target
 frontend/       страница: index.html, app.js, style.css
-frontend/robot/ модель робота: URDF и STL
+frontend/robot/ модель робота: URDF и детали (подробные DAE от FANUC, упрощённые STL)
 frontend/vendor/ Three.js и urdf-loader (лежат локально, интернет странице не нужен)
 app/snpx.py     чтение углов напрямую из робота по SNPX (только чтение)
 tools/          check_s7.py, check_snpx.py и check_opcua.py (проверка связи), make_urdf.py (сборка URDF из xacro)
@@ -199,7 +199,16 @@ tools/          check_s7.py, check_snpx.py и check_opcua.py (проверка �
 
 ## Лицензии сторонних частей
 
-- **Модель робота** (`frontend/robot/`): из [ros-industrial/fanuc](https://github.com/ros-industrial/fanuc),
+- **Подробная модель робота на странице** (`frontend/robot/r2000ic210f_fanuc.urdf`,
+  `frontend/robot/meshes/fanuc/*.dae`): из официального репозитория FANUC
+  [FANUC-CORPORATION/fanuc_description](https://github.com/FANUC-CORPORATION/fanuc_description),
+  пакет `fanuc_r2000_description` (`urdf/r2000ic_210f_urdf_macro.xacro`, меши
+  `meshes/r2000ic_210f/visual`, без изменений). Лицензия: **Apache 2.0**, © FANUC America
+  Corporation и FANUC CORPORATION; см. `frontend/robot/meshes/fanuc/NOTICE.txt`. URDF написан
+  вручную по этому макросу: имена осей `joint_1`…`joint_6` и пределы осей оставлены как в
+  `r2000ic210f.urdf` (по нему сервер проверяет цель).
+- **Упрощённая модель робота** (`frontend/robot/r2000ic210f.urdf`, `meshes/visual/*.stl`;
+  страница её больше не рисует, сервер берёт из неё пределы осей): из [ros-industrial/fanuc](https://github.com/ros-industrial/fanuc),
   ветка `noetic-devel`, пакет `fanuc_r2000ic_support` (`urdf/r2000ic210f_macro.xacro`, меши
   `meshes/r2000ic165f/visual`; модель 210F использует меши 165F). Лицензия пакета: **BSD**
   (так указано в его `package.xml` и в `LICENSE` репозитория; не Apache 2.0),

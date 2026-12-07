@@ -5,7 +5,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import URDFLoader from 'urdf-loader';
 
-const URDF_URL = 'robot/r2000ic210f.urdf';
+// The detailed shape from FANUC's own description package (meshes/fanuc/*.dae).
+const URDF_URL = 'robot/r2000ic210f_fanuc.urdf';
 const JOINTS = ['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6'];
 const DEG = Math.PI / 180;
 
@@ -144,70 +145,35 @@ function frameRobot() {
 }
 
 // ---------- robot model ----------
-// Paint by the material name from the URDF. Colours are given as on the screen (sRGB).
-const PAINT = {
-  fanuc_yellow: new THREE.MeshPhysicalMaterial({
-    color: 0xf2b705, roughness: 0.45, metalness: 0, clearcoat: 0.4, clearcoatRoughness: 0.3,
-  }),
-  fanuc_gray40: new THREE.MeshStandardMaterial({ color: 0x5b6067, roughness: 0.62, metalness: 0.15 }),
-  fanuc_black: new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.38, metalness: 0.75 }),
-};
-const CREASE_ANGLE = 38 * DEG;
+// FANUC yellow body paint, slightly glossy. The colour is given as on the screen (sRGB).
+const FANUC_YELLOW = new THREE.MeshPhysicalMaterial({
+  color: 0xf2b705, roughness: 0.45, metalness: 0, clearcoat: 0.4, clearcoatRoughness: 0.3,
+});
 
-// The STL parts come with one flat normal per triangle, so every facet is visible. Give each
-// corner the average normal of the neighbouring triangles that meet at less than `angle`:
-// curved surfaces become smooth, real edges stay sharp. The shape itself does not change.
-function smoothNormals(geometry, angle) {
-  const g = geometry.index ? geometry.toNonIndexed() : geometry;
-  const pos = g.attributes.position;
-  const faces = pos.count / 3;
-  const cos = Math.cos(angle);
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const weighted = [];  // face normal, length = twice the face area
-  const unit = [];
-  const facesAt = new Map();  // corner position -> faces that touch it
-  const key = (i) => `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
-  for (let f = 0; f < faces; f += 1) {
-    a.fromBufferAttribute(pos, 3 * f);
-    b.fromBufferAttribute(pos, 3 * f + 1);
-    c.fromBufferAttribute(pos, 3 * f + 2);
-    const n = b.sub(a).cross(c.sub(a)).clone();
-    weighted.push(n);
-    unit.push(n.clone().normalize());
-    for (let v = 0; v < 3; v += 1) {
-      const k = key(3 * f + v);
-      if (!facesAt.has(k)) facesAt.set(k, []);
-      facesAt.get(k).push(f);
-    }
+// The FANUC parts carry their own colours, one material per colour. Each colour gets one
+// paint that reacts to the studio light; the colour itself is kept.
+// The body is pure yellow in the files (two shades of it); on the screen it is FANUC yellow.
+const paints = new Map();
+function paintFor(source) {
+  const hex = source.color.getHex();
+  if (!paints.has(hex)) {
+    const hsl = source.color.getHSL({});
+    const bodyYellow = Math.abs(hsl.h - 1 / 6) < 0.01 && hsl.s > 0.9;
+    paints.set(hex, bodyYellow
+      ? FANUC_YELLOW
+      : new THREE.MeshStandardMaterial({ color: hex, roughness: 0.5, metalness: 0.1 }));
   }
-  const normals = new Float32Array(pos.count * 3);
-  const sum = new THREE.Vector3();
-  for (let f = 0; f < faces; f += 1) {
-    for (let v = 0; v < 3; v += 1) {
-      const i = 3 * f + v;
-      sum.copy(weighted[f]);
-      facesAt.get(key(i)).forEach((other) => {
-        if (other !== f && unit[other].dot(unit[f]) > cos) sum.add(weighted[other]);
-      });
-      if (sum.lengthSq() === 0) sum.set(0, 0, 1);
-      sum.normalize();
-      normals[3 * i] = sum.x;
-      normals[3 * i + 1] = sum.y;
-      normals[3 * i + 2] = sum.z;
-    }
-  }
-  g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  return g;
+  return paints.get(hex);
 }
 
-// Called when all parts of a model are loaded: smooth shading, paint, shadows.
+// Called when all parts of a model are loaded: paint and shadows. `material` paints the
+// whole model in one material (the target model).
 function dress(model, material) {
   model.traverse((obj) => {
     if (!obj.isMesh) return;
-    obj.geometry = smoothNormals(obj.geometry, CREASE_ANGLE);
-    obj.material = material || PAINT[obj.material.name] || PAINT.fanuc_yellow;
+    if (material) obj.material = material;
+    else if (Array.isArray(obj.material)) obj.material = obj.material.map(paintFor);
+    else obj.material = paintFor(obj.material);
     obj.castShadow = !material;
     obj.receiveShadow = !material;
   });

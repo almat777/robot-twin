@@ -1,0 +1,108 @@
+<?xml version="1.0"?>
+<!-- FANUC R-2000iC/210F with the detailed shape from FANUC's own description package:
+     https://github.com/FANUC-CORPORATION/fanuc_description (fanuc_r2000_description,
+     urdf/r2000ic_210f_urdf_macro.xacro and meshes/r2000ic_210f/visual). Apache-2.0,
+     Copyright FANUC America Corporation and FANUC CORPORATION; see meshes/fanuc/NOTICE.txt.
+
+     Written by hand from that macro: link frames and joint axes are FANUC's. Changed here:
+       - joint names are joint_1..joint_6, as the page and the server already use;
+       - joint limits are the ones of r2000ic210f.urdf (the server checks a target against
+         that file), so joint_3 is -132..180 degrees and not FANUC's -79..180;
+       - collision shapes and inertia are left out, the page only draws the robot. -->
+<robot name="fanuc_r2000ic210f">
+    <link name="base_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/base.dae"/></geometry>
+      </visual>
+    </link>
+    <link name="link_1">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/j1.dae"/></geometry>
+      </visual>
+    </link>
+    <link name="link_2">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/j2.dae"/></geometry>
+      </visual>
+    </link>
+    <link name="link_3">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/j3.dae"/></geometry>
+      </visual>
+    </link>
+    <link name="link_4">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/j4.dae"/></geometry>
+      </visual>
+    </link>
+    <link name="link_5">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/j5.dae"/></geometry>
+      </visual>
+    </link>
+    <link name="link_6">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><mesh filename="meshes/fanuc/j6.dae"/></geometry>
+      </visual>
+    </link>
+
+    <!-- joints: main serial chain -->
+    <joint name="joint_1" type="revolute">
+      <origin xyz="0 0 0.670" rpy="0 0 0"/>
+      <parent link="base_link"/>
+      <child link="link_1"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="-3.228859" upper="3.228859" effort="0" velocity="2.094395"/>
+    </joint>
+    <joint name="joint_2" type="revolute">
+      <origin xyz="0.312 0 0" rpy="0 0 0"/>
+      <parent link="link_1"/>
+      <child link="link_2"/>
+      <axis xyz="0 1 0"/>
+      <limit lower="-1.047198" upper="1.326450" effort="0" velocity="1.832596"/>
+    </joint>
+    <joint name="joint_3" type="revolute">
+      <origin xyz="0 0 1.075" rpy="0 0 0"/>
+      <parent link="link_2"/>
+      <child link="link_3"/>
+      <axis xyz="0 -1 0"/>
+      <limit lower="-2.303835" upper="3.141593" effort="0" velocity="1.919862"/>
+    </joint>
+    <joint name="joint_4" type="revolute">
+      <origin xyz="0 0 0.225" rpy="0 0 0"/>
+      <parent link="link_3"/>
+      <child link="link_4"/>
+      <axis xyz="-1 0 0"/>
+      <limit lower="-6.283185" upper="6.283185" effort="0" velocity="2.443461"/>
+    </joint>
+    <joint name="joint_5" type="revolute">
+      <origin xyz="1.280 0 0" rpy="0 0 0"/>
+      <parent link="link_4"/>
+      <child link="link_5"/>
+      <axis xyz="0 -1 0"/>
+      <limit lower="-2.181662" upper="2.181662" effort="0" velocity="2.443461"/>
+    </joint>
+    <!-- FANUC puts the frame of the last part at the wrist centre, the flange 0.215 m ahead. -->
+    <joint name="joint_6" type="revolute">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <parent link="link_5"/>
+      <child link="link_6"/>
+      <axis xyz="-1 0 0"/>
+      <limit lower="-6.283185" upper="6.283185" effort="0" velocity="3.839724"/>
+    </joint>
+
+    <!-- flange: where a tool is attached -->
+    <link name="flange"/>
+    <joint name="joint_6-flange" type="fixed">
+      <origin xyz="0.215 0 0" rpy="0 0 0"/>
+      <parent link="link_6"/>
+      <child link="flange"/>
+    </joint>
+</robot>

@@ -1,0 +1,10 @@
+The files base.dae and j1.dae ... j6.dae in this folder are the visual meshes of the
+FANUC R-2000iC/210F from FANUC's description package, unchanged:
+
+  https://github.com/FANUC-CORPORATION/fanuc_description
+  fanuc_r2000_description/meshes/r2000ic_210f/visual
+
+Copyright FANUC America Corporation and FANUC CORPORATION.
+SPDX-License-Identifier: Apache-2.0
+Licence text: https://www.apache.org/licenses/LICENSE-2.0 (also LICENSES/Apache-2.0.txt
+in that repository).
