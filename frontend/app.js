@@ -525,6 +525,75 @@ function connect() {
   };
 }
 
+// ---------- robot alarms (read from the controller's web server by our server) ----------
+const ALARM_HISTORY_SHORT = 15;
+let alarmShowAll = false;
+let alarmData = null;
+
+function alarmItem(a) {
+  const li = document.createElement('li');
+  const sev = (a.severity || '').toUpperCase();
+  li.className = 'alarm ' + (a.reset ? 'reset' : sev === 'WARN' || sev === '' ? 'warn' : 'stop');
+  const code = document.createElement('span');
+  code.className = 'code';
+  code.textContent = a.reset ? 'RESET' : a.code || '—';
+  const msg = document.createElement('span');
+  msg.className = 'msg';
+  msg.textContent = a.reset ? 'сброс аварий' : a.message;
+  const when = document.createElement('span');
+  when.className = 'when';
+  when.textContent = a.time + (a.severity ? ` · ${a.severity}` : '') + (a.cause ? ` · ${a.cause}` : '');
+  li.append(code, msg, when);
+  return li;
+}
+
+function renderAlarms() {
+  const d = alarmData;
+  if (!d) return;
+  el('alarm-clock').textContent = d.robot_time || '—';
+  const err = el('alarm-error');
+  err.hidden = d.online;
+  err.textContent = d.online ? '' : `Нет списка аварий от робота${d.t ? ' (показан последний полученный)' : ''}: ${d.error}`;
+
+  const active = el('alarm-active');
+  active.replaceChildren();
+  if (d.active.length) {
+    const ul = document.createElement('ul');
+    ul.className = 'alarms';
+    d.active.forEach((a) => ul.append(alarmItem(a)));
+    active.append(ul);
+  } else if (d.t) {
+    const none = document.createElement('div');
+    none.className = 'none';
+    none.textContent = 'Активных аварий нет';
+    active.append(none);
+  }
+
+  const list = alarmShowAll ? d.history : d.history.slice(0, ALARM_HISTORY_SHORT);
+  el('alarm-history').replaceChildren(...list.map(alarmItem));
+  const more = el('alarm-more');
+  more.hidden = d.history.length <= ALARM_HISTORY_SHORT;
+  more.textContent = alarmShowAll ? 'Показать только последние' : `Показать все (${d.history.length})`;
+}
+
+async function pollAlarms() {
+  try {
+    const d = await (await fetch('api/alarms')).json();
+    if (!d.enabled) return;  // ROBOT_IP is not set: the section stays hidden, no more polling
+    el('alarms').hidden = false;
+    alarmData = d;
+    renderAlarms();
+  } catch (err) {
+    // our own server is unreachable; the connection indicator already shows it
+  }
+  setTimeout(pollAlarms, 3000);
+}
+
+el('alarm-more').addEventListener('click', () => {
+  alarmShowAll = !alarmShowAll;
+  renderAlarms();
+});
+
 async function start() {
   try {
     const cfg = await (await fetch('api/config')).json();
@@ -545,6 +614,7 @@ async function start() {
   setCoupling(state.k);
   updateStatus();
   connect();
+  pollAlarms();
 }
 
 start();

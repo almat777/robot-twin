@@ -191,6 +191,31 @@ td.val { text-align: right; font-weight: 600; }
 #robot-state.bad { color: var(--red); }
 #robot-state.move { color: var(--blue); }
 
+/* Robot alarms. Red: stops the robot (SERVO, STOP...); amber: warning; grey: reset marks. */
+:root { --amber: #a66300; }
+h3 { font-size: var(--fs-small); color: var(--muted); margin: 12px 0 4px; font-weight: 600; }
+.hint.bad { color: var(--red); }
+.alarms { list-style: none; margin: 0; padding: 0; }
+.alarm {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 2px 8px;
+  padding: 4px 0 4px 6px;
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid transparent;
+  font-size: var(--fs-small);
+}
+.alarm .code { font-weight: 600; font-variant-numeric: tabular-nums; }
+.alarm .msg { overflow-wrap: anywhere; }
+.alarm .when { grid-column: 2; color: var(--muted); font-variant-numeric: tabular-nums; }
+.alarm.stop { border-left-color: var(--red); }
+.alarm.stop .code { color: var(--red); }
+.alarm.warn { border-left-color: var(--amber); }
+.alarm.warn .code { color: var(--amber); }
+.alarm.reset { color: var(--muted); }
+#alarm-active .alarm { background: #fdecea; }
+#alarm-active .none { font-size: var(--fs-small); color: var(--green); font-weight: 600; padding: 4px 0; }
+
 @media (max-width: 760px) {
   body { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
   #panel { border-left: 0; border-top: 1px solid var(--line); }

@@ -23,6 +23,8 @@ services:
       ROBOT_IP: ${ROBOT_IP:-}
       SNPX_PORT: ${SNPX_PORT:-18245}
       SNPX_POS_ADDR: ${SNPX_POS_ADDR:-10001}
+      # Alarm lists from the robot's web server (http://ROBOT_IP/MD/ERRALL.LS), read-only, any source.
+      ALARM_POLL_S: ${ALARM_POLL_S:-5}
       # Sending a target pose to the PLC. Off unless .env says ALLOW_WRITE=1.
       ALLOW_WRITE: ${ALLOW_WRITE:-0}
       CMD_DB_NUMBER: ${CMD_DB_NUMBER:-3}

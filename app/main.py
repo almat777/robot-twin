@@ -16,6 +16,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .alarms import AlarmReader
 from .plc import CommandRefused, OpcUaReader, S7Reader, SnpxReader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -61,6 +62,10 @@ def _joint_limits_deg() -> list:
 
 LIMITS_DEG = _joint_limits_deg()
 
+# Alarm lists from the robot's web server (HTTP, read-only); needs ROBOT_IP in any PLC_SOURCE.
+alarm_reader = AlarmReader(os.getenv("ROBOT_IP", "").strip(),
+                           period_s=max(_int_env("ALARM_POLL_S", 5), 2))
+
 if PLC_SOURCE == "opcua":
     if ALLOW_WRITE:
         log.warning("ALLOW_WRITE works only with PLC_SOURCE=s7; sending a target stays off")
@@ -100,13 +105,15 @@ else:
 async def lifespan(_app: FastAPI):
     mode = f"WRITE ENABLED: target goes to DB{CMD_DB_NUMBER}" if ALLOW_WRITE else "read-only"
     log.info("Source %s, poll %s ms, J23 coupling %s (%s)", PLC_SOURCE, POLL_MS, J23_COUPLING, mode)
-    task = asyncio.create_task(reader.run())
+    tasks = [asyncio.create_task(reader.run()), asyncio.create_task(alarm_reader.run())]
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="robot-twin", lifespan=lifespan)
@@ -152,6 +159,12 @@ async def config() -> dict:
         "cmd_db": CMD_DB_NUMBER,
         "limits_deg": LIMITS_DEG,
     }
+
+
+@app.get("/api/alarms")
+async def alarms() -> dict:
+    """Active alarms and the last 100 alarm history entries from the robot controller."""
+    return alarm_reader.state
 
 
 class TargetRequest(BaseModel):

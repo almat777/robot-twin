@@ -47,6 +47,18 @@
       </div>
     </section>
 
+    <section id="alarms" hidden>
+      <h2>Аварии робота</h2>
+      <div class="row" title="Время на часах контроллера робота в момент последнего чтения списка аварий; по этим часам записано время каждой аварии">
+        <span>Часы робота</span><b id="alarm-clock">—</b>
+      </div>
+      <p id="alarm-error" class="hint bad" hidden></p>
+      <div id="alarm-active" title="Аварии, которые сейчас активны на контроллере (как на пульте: MENU → ALARM → Active)"></div>
+      <h3>История</h3>
+      <ul id="alarm-history" class="alarms" title="Последние аварии из журнала контроллера, новые сверху (как на пульте: MENU → ALARM → HIST)"></ul>
+      <button type="button" id="alarm-more" class="btn" title="Показывает все записи журнала аварий, которые отдаёт контроллер (до 100), или снова только последние">Показать все</button>
+    </section>
+
     <section>
       <h2>Цель для робота</h2>
       <label class="check" title="Показывает синюю полупрозрачную модель цели и её ползунки; настоящий робот при этом остаётся на месте">
