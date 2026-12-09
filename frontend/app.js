@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import URDFLoader from 'urdf-loader';
+import { createArmCamera } from './camera.js';
 
 // The detailed shape from FANUC's own description package (meshes/fanuc/*.dae).
 const URDF_URL = 'robot/r2000ic210f_fanuc.urdf';
@@ -27,6 +28,9 @@ const state = {
   direct: false,       // angles come straight from the robot (PLC_SOURCE=snpx), not from the PLC
   cmd: null,           // command channel state from the server: ok, cmd_id, ready, busy, done, fault
   sending: false,
+  camOn: false,        // the camera drives the screen model (arm control); never the real robot
+  cam: null,           // last J1..J6 from the arm, degrees
+  limits: null,        // joint limits from the server, [[lower, upper] x 6], degrees
 };
 
 const el = (id) => document.getElementById(id);
@@ -226,6 +230,7 @@ function loadGhost() {
 const isDemo = () => (state.demoManual !== null ? state.demoManual : !state.online);
 
 function currentJoints() {
+  if (state.camOn && state.cam) return state.cam;
   if (isDemo()) return state.demo;
   return state.live;
 }
@@ -465,6 +470,10 @@ function updateStatus() {
   const source = el('source');
   source.textContent = demo ? 'демо (ползунки)' : (state.direct ? 'робот (SNPX)' : 'ПЛК');
   source.className = demo ? 'demo' : 'live';
+  if (state.camOn) {
+    source.textContent = 'камера (ваша рука)';
+    source.className = 'cam';
+  }
   el('demo').checked = demo;
   el('sliders').hidden = !demo;
   el('zero').hidden = !demo;
@@ -513,7 +522,7 @@ function connect() {
     state.cmd = msg.cmd || null;
     updateStatus();
     updateTarget();
-    if (!isDemo()) applyPose();
+    if (!isDemo() && !state.camOn) applyPose();
   };
   ws.onclose = () => {
     state.wsUp = false;
@@ -594,9 +603,93 @@ el('alarm-more').addEventListener('click', () => {
   renderAlarms();
 });
 
+// ---------- camera: arm control of the screen model (camera.js); sends nothing anywhere ----------
+const camLimits = () => state.limits
+  || (state.robot ? JOINTS.map((_, i) => limitsDeg(i)) : [[-185, 185], [-60, 76], [-132, 180], [-360, 360], [-125, 125], [-360, 360]]);
+
+const armCam = createArmCamera({
+  video: el('cam-video'),
+  canvas: el('cam-canvas'),
+  getLimits: camLimits,
+  onPose: (j) => {
+    state.cam = j;
+    j.forEach((v, i) => { const b = document.querySelector(`#cam-axes b[data-i="${i}"]`); if (b) b.textContent = `${v.toFixed(1)}°`; });
+    applyPose();
+  },
+  onStatus: ({ status, fps, wristCalibrated }) => {
+    const s = el('cam-status');
+    s.textContent = status;
+    s.className = status.startsWith('рука') && !status.startsWith('рука не') ? 'ok' : 'bad';
+    el('cam-fps').textContent = fps ? fps.toFixed(0) : '—';
+    el('cam-cal-note').hidden = wristCalibrated;
+  },
+});
+
+function buildCamAxes() {
+  const box = el('cam-axes');
+  const { follow, invert } = armCam.defaults();
+  for (let i = 0; i < 6; i++) {
+    const row = document.createElement('div');
+    row.className = 'crow';
+    row.innerHTML = `<span>J${i + 1}</span><b data-i="${i}">—</b>`
+      + `<label><input type="checkbox" data-f="${i}"${follow[i] ? ' checked' : ''}> следит</label>`
+      + `<label><input type="checkbox" data-v="${i}"${invert[i] ? ' checked' : ''}> инв.</label>`;
+    box.append(row);
+  }
+  box.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.dataset.f !== undefined) armCam.setFollow(Number(t.dataset.f), t.checked);
+    if (t.dataset.v !== undefined) armCam.setInvert(Number(t.dataset.v), t.checked);
+  });
+}
+buildCamAxes();
+
+el('cam-start').addEventListener('click', async () => {
+  const btn = el('cam-start');
+  btn.disabled = true;
+  el('cam-box').hidden = false;
+  try {
+    // Start from the pose on screen now, so the model does not jump.
+    await armCam.start(currentJoints() || [0, 0, 0, 0, 0, 0]);
+    state.camOn = true;
+    btn.hidden = true;
+    el('cam-stop').hidden = false;
+  } catch (err) {
+    el('cam-status').textContent = `камера не включилась: ${err.name || err}`;
+    el('cam-status').className = 'bad';
+    btn.disabled = false;
+  }
+  updateStatus();
+});
+
+el('cam-stop').addEventListener('click', () => {
+  armCam.stop();
+  state.camOn = false;
+  state.cam = null;
+  el('cam-box').hidden = true;
+  el('cam-stop').hidden = true;
+  el('cam-start').hidden = false;
+  el('cam-start').disabled = false;
+  updateStatus();
+  applyPose();
+});
+
+el('cam-cal').addEventListener('click', () => {
+  const ok = armCam.calibrate();
+  el('cam-status').textContent = ok ? 'калибровка сохранена' : 'нет руки в кадре: калибровка не сделана';
+});
+
+document.querySelectorAll('#cam-side button').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('#cam-side button').forEach((x) => x.classList.toggle('on', x === b));
+    armCam.setSide(b.dataset.side);
+  });
+});
+
 async function start() {
   try {
     const cfg = await (await fetch('api/config')).json();
+    if (Array.isArray(cfg.limits_deg) && cfg.limits_deg.length === 6) state.limits = cfg.limits_deg;
     if ([-1, 0, 1].includes(cfg.j23_coupling)) state.k = cfg.j23_coupling;
     state.writeEnabled = Boolean(cfg.write_enabled);
     state.cmdDb = cfg.cmd_db;

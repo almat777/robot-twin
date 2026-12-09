@@ -216,6 +216,30 @@ h3 { font-size: var(--fs-small); color: var(--muted); margin: 12px 0 4px; font-w
 #alarm-active .alarm { background: #fdecea; }
 #alarm-active .none { font-size: var(--fs-small); color: var(--green); font-weight: 600; padding: 4px 0; }
 
+/* Camera arm control. Video and skeleton are mirrored, like a mirror in front of you. */
+.cam-view { position: relative; margin-top: 10px; background: #000; aspect-ratio: 4 / 3; }
+.cam-view video, .cam-view canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; transform: scaleX(-1);
+}
+#cam-side { margin-top: 8px; }
+#cam-cal { width: 100%; }
+#cam-status.ok { color: var(--green); }
+#cam-status.bad { color: var(--red); }
+.crow {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line);
+}
+.crow b { text-align: right; }
+.crow label { display: flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
+#source.cam { color: #a66300; }
+
 @media (max-width: 760px) {
   body { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
   #panel { border-left: 0; border-top: 1px solid var(--line); }

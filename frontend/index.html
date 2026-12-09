@@ -11,7 +11,8 @@
     "imports": {
       "three": "./vendor/three/build/three.module.js",
       "three/examples/jsm/": "./vendor/three/examples/jsm/",
-      "urdf-loader": "./vendor/urdf-loader/URDFLoader.js"
+      "urdf-loader": "./vendor/urdf-loader/URDFLoader.js",
+      "@mediapipe/tasks-vision": "./vendor/mediapipe/vision_bundle.mjs"
     }
   }
   </script>
@@ -44,6 +45,30 @@
       </table>
       <div class="row small" title="Угол, который подан на третье звено 3D-модели после поправки J2/J3">
         <span>Звено 3 модели</span><b id="j3-model">—</b>
+      </div>
+    </section>
+
+    <section id="cam">
+      <h2>Камера: управление рукой</h2>
+      <p class="hint">Только экран: модель повторяет вашу руку, настоящий робот не двигается. Видео не уходит с этого компьютера.</p>
+      <div class="btns">
+        <button type="button" id="cam-start" class="btn primary" title="Включает камеру ноутбука и распознавание руки; модель на экране начинает повторять руку">Включить камеру</button>
+        <button type="button" id="cam-stop" class="btn" hidden title="Выключает камеру; модель возвращается к данным робота или к ползункам">Выключить</button>
+      </div>
+      <div id="cam-box" hidden>
+        <div class="cam-view">
+          <video id="cam-video" playsinline muted></video>
+          <canvas id="cam-canvas"></canvas>
+        </div>
+        <div class="row"><span>Распознавание</span><b id="cam-status">—</b></div>
+        <div class="row"><span>Кадров в секунду</span><b id="cam-fps">—</b></div>
+        <div id="cam-side" class="seg" title="Какой рукой вы управляете роботом">
+          <button type="button" data-side="right" class="on">Правая рука</button>
+          <button type="button" data-side="left">Левая рука</button>
+        </div>
+        <button type="button" id="cam-cal" class="btn" title="Встаньте в нейтральную позу: плечо опущено, локоть согнут под прямым углом, предплечье вперёд горизонтально, ладонь вниз. Эта поза станет J1…J6 = 0">Калибровка (нейтральная поза)</button>
+        <p id="cam-cal-note" class="hint">Нейтральная поза: плечо опущено, локоть 90°, предплечье вперёд горизонтально, ладонь вниз. Кисть (J4–J6) включится после калибровки.</p>
+        <div id="cam-axes" title="Следит: ось повторяет руку; если снять, ось стоит на месте. Инв.: ось движется в обратную сторону"></div>
       </div>
     </section>
 
