@@ -23,7 +23,14 @@ services:
       ROBOT_IP: ${ROBOT_IP:-}
       SNPX_PORT: ${SNPX_PORT:-18245}
       SNPX_POS_ADDR: ${SNPX_POS_ADDR:-10001}
-      # Alarm lists from the robot's web server (http://ROBOT_IP/MD/ERRALL.LS), read-only, any source.
+      # Optional torque per axis over SNPX (one $SNPX_ASG slot per axis); empty = off.
+      SNPX_TRQ_ADDR: ${SNPX_TRQ_ADDR:-}
+      SNPX_TRQ_AXES: ${SNPX_TRQ_AXES:-}
+      # Robot alarms, read-only. ALARM_SOURCE=robot: web server http://ROBOT_IP/MD/ERRALL.LS.
+      # ALARM_SOURCE=plc: DB_RobotAlarm (ALARM_DB_NUMBER) in the PLC at PLC_IP, over S7.
+      ALARM_SOURCE: ${ALARM_SOURCE:-robot}
+      ALARM_DB_NUMBER: ${ALARM_DB_NUMBER:-4}
+      ALARM_TEXTS: ${ALARM_TEXTS:-}
       ALARM_POLL_S: ${ALARM_POLL_S:-5}
       # Sending a target pose to the PLC. Off unless .env says ALLOW_WRITE=1.
       ALLOW_WRITE: ${ALLOW_WRITE:-0}

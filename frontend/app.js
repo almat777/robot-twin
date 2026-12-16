@@ -509,6 +509,49 @@ el('zero').addEventListener('click', () => {
   applyPose();
 });
 
+// ---------- torque per axis (SNPX only, read from the robot by our server) ----------
+const torqueRows = {};   // axis number -> { bar, val, scale }
+const TORQUE_MIN_SCALE = 5;
+
+function buildTorqueRows(axes) {
+  const box = el('torque-rows');
+  box.replaceChildren();
+  [...axes].sort((a, b) => a - b).forEach((axis) => {
+    const row = document.createElement('div');
+    row.className = 'trq';
+    const name = document.createElement('span');
+    name.textContent = `J${axis}`;
+    const track = document.createElement('div');
+    track.className = 'trq-track';
+    const bar = document.createElement('div');
+    bar.className = 'trq-bar';
+    track.append(bar);
+    const val = document.createElement('b');
+    val.textContent = '—';
+    row.append(name, track, val);
+    box.append(row);
+    torqueRows[axis] = { bar, val, scale: TORQUE_MIN_SCALE };
+  });
+  el('torque').hidden = false;
+}
+
+function updateTorque(torque) {
+  Object.entries(torqueRows).forEach(([axis, r]) => {
+    const v = Array.isArray(torque) ? torque[axis - 1] : null;
+    if (typeof v !== 'number') {
+      r.val.textContent = '—';
+      r.bar.style.width = '0';
+      return;
+    }
+    r.scale = Math.max(r.scale, Math.abs(v));
+    const half = Math.min(Math.abs(v) / r.scale, 1) * 50;
+    r.bar.style.width = `${half}%`;
+    r.bar.style.left = v >= 0 ? '50%' : `${50 - half}%`;
+    r.bar.classList.toggle('neg', v < 0);
+    r.val.textContent = v.toFixed(2);
+  });
+}
+
 // ---------- data ----------
 function connect() {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -520,6 +563,7 @@ function connect() {
     state.live = Array.isArray(msg.joints_deg) ? msg.joints_deg : null;
     state.lastT = msg.t;
     state.cmd = msg.cmd || null;
+    updateTorque(msg.torque);
     updateStatus();
     updateTarget();
     if (!isDemo() && !state.camOn) applyPose();
@@ -561,8 +605,8 @@ function renderAlarms() {
   if (!d) return;
   el('alarm-clock').textContent = d.robot_time || '—';
   const err = el('alarm-error');
-  err.hidden = d.online;
-  err.textContent = d.online ? '' : `Нет списка аварий от робота${d.t ? ' (показан последний полученный)' : ''}: ${d.error}`;
+  err.hidden = d.online && !d.error;
+  err.textContent = d.online ? (d.error || '') : `Нет списка аварий${d.t ? ' (показан последний полученный)' : ''}: ${d.error}`;
 
   const active = el('alarm-active');
   active.replaceChildren();
@@ -588,7 +632,7 @@ function renderAlarms() {
 async function pollAlarms() {
   try {
     const d = await (await fetch('api/alarms')).json();
-    if (!d.enabled) return;  // ROBOT_IP is not set: the section stays hidden, no more polling
+    if (!d.enabled) return;  // ROBOT_IP (or PLC_IP for ALARM_SOURCE=plc) is not set: the section stays hidden, no more polling
     el('alarms').hidden = false;
     alarmData = d;
     renderAlarms();
@@ -694,6 +738,7 @@ async function start() {
     state.writeEnabled = Boolean(cfg.write_enabled);
     state.cmdDb = cfg.cmd_db;
     state.direct = cfg.plc_source === 'snpx';
+    if (Array.isArray(cfg.torque_axes) && cfg.torque_axes.length) buildTorqueRows(cfg.torque_axes);
     if (state.direct) {
       el('mode-sub').textContent = 'Цифровой двойник, чтение напрямую из робота (SNPX)';
       el('last-label').textContent = 'Последнее значение из робота';

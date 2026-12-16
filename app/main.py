@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .alarms import AlarmReader
+from .alarms_plc import PlcAlarmReader
 from .plc import CommandRefused, OpcUaReader, S7Reader, SnpxReader
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -62,9 +63,38 @@ def _joint_limits_deg() -> list:
 
 LIMITS_DEG = _joint_limits_deg()
 
-# Alarm lists from the robot's web server (HTTP, read-only); needs ROBOT_IP in any PLC_SOURCE.
-alarm_reader = AlarmReader(os.getenv("ROBOT_IP", "").strip(),
-                           period_s=max(_int_env("ALARM_POLL_S", 5), 2))
+
+def _torque_axes() -> tuple:
+    """SNPX_TRQ_AXES: axis number of each torque slot from SNPX_TRQ_ADDR on, e.g. "2,1,3"."""
+    text = os.getenv("SNPX_TRQ_AXES", "").strip()
+    try:
+        axes = tuple(int(a) for a in text.replace(" ", "").split(",") if a)
+    except ValueError:
+        axes = ()
+    if not all(1 <= a <= 6 for a in axes) or len(set(axes)) != len(axes):
+        log.warning("SNPX_TRQ_AXES must list distinct axes 1..6, like 2,1,3; torque is off")
+        axes = ()
+    return axes
+
+# Robot alarms, read-only, from one of two places (ALARM_SOURCE):
+#   robot  the robot's web server over HTTP (needs ROBOT_IP), full text, severity and history
+#   plc    DB_RobotAlarm in the PLC over S7 (PLC_IP), for a line where the PC cannot reach the robot
+ALARM_SOURCE = os.getenv("ALARM_SOURCE", "robot").strip().lower()
+if ALARM_SOURCE == "plc":
+    alarm_reader = PlcAlarmReader(
+        os.getenv("PLC_IP", "192.168.0.1"),
+        _int_env("PLC_RACK", 0),
+        _int_env("PLC_SLOT", 1),
+        _int_env("ALARM_DB_NUMBER", 4),
+        period_s=max(_int_env("ALARM_POLL_S", 2), 1),
+        texts_path=os.getenv("ALARM_TEXTS", "").strip() or str(Path(__file__).resolve().parent / "alarm_texts.json"),
+    )
+else:
+    if ALARM_SOURCE != "robot":
+        log.warning("ALARM_SOURCE must be robot or plc; using robot")
+        ALARM_SOURCE = "robot"
+    alarm_reader = AlarmReader(os.getenv("ROBOT_IP", "").strip(),
+                               period_s=max(_int_env("ALARM_POLL_S", 5), 2))
 
 if PLC_SOURCE == "opcua":
     if ALLOW_WRITE:
@@ -84,6 +114,8 @@ elif PLC_SOURCE == "snpx":
         _int_env("SNPX_PORT", 18245),
         _int_env("SNPX_POS_ADDR", 10001),
         POLL_MS,
+        trq_address=_int_env("SNPX_TRQ_ADDR", 0) if os.getenv("SNPX_TRQ_ADDR", "").strip() else 0,
+        trq_axes=_torque_axes(),
     )
 else:
     if PLC_SOURCE != "s7":
@@ -149,6 +181,19 @@ async def joints() -> dict:
     return reader.snapshot()
 
 
+@app.get("/api/torque")
+async def torque() -> dict:
+    """Torque command per axis from the robot (SNPX only), None where an axis is not mapped.
+
+    Source $SV_INFO[1].$TORQUE_CMD; it tracks the motor current ($Q_CURRENT) and is 0 while the
+    robot stands with the brakes on. Units are not confirmed (probably amps).
+    """
+    snap = reader.snapshot()
+    axes = list(getattr(reader, "trq_axes", ()))
+    return {"t": snap["t"], "online": snap["online"], "axes": axes,
+            "torque": snap.get("torque"), "units": "unconfirmed"}
+
+
 @app.get("/api/config")
 async def config() -> dict:
     return {
@@ -158,6 +203,7 @@ async def config() -> dict:
         "write_enabled": ALLOW_WRITE,
         "cmd_db": CMD_DB_NUMBER,
         "limits_deg": LIMITS_DEG,
+        "torque_axes": list(getattr(reader, "trq_axes", ())),
     }
 
 

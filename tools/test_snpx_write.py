@@ -42,6 +42,7 @@ _SERVICE_WRITE_SYSTEM_MEMORY = 0x07
 _SEGMENT_R_WORDS = 0x08
 _MSG_EXTENDED_REQUEST = 0x80
 _MSG_SHORT_REPLY = 0xD4
+_MSG_EXTENDED_REPLY = 0x94
 _MSG_ERROR_REPLY = 0xD1
 
 
@@ -74,16 +75,23 @@ def write_words(client: SnpxClient, address: int, data: bytes) -> None:
     client._sock.sendall(bytes(head) + data)
 
     reply = client._recv_exact(client._sock, HEADER_LEN)
-    text_len = struct.unpack_from("<H", reply, 4)[0]
-    if text_len:
-        client._recv_exact(client._sock, text_len)
     if reply[0] != 0x03 or reply[2] != client._seq:
         raise SnpxError(f"unexpected reply header: {reply.hex()}")
+    text_len = struct.unpack_from("<H", reply, 4)[0]
+    if text_len > 2048:
+        raise SnpxError(f"unexpected reply header: {reply.hex()}")
+    if text_len:
+        client._recv_exact(client._sock, text_len)
+    # Success is a D4 (or, per the same notes, a 94) ack with status bytes 42-43 = 00 00.
+    # D1 marks a refusal even when its status bytes are 00 00.
     if reply[31] == _MSG_ERROR_REPLY:
         raise SnpxError(f"the robot REFUSED the write of %R{address} x {count} words "
                         f"(status {reply[42]:02X} {reply[43]:02X})")
-    if reply[31] != _MSG_SHORT_REPLY:
+    if reply[31] not in (_MSG_SHORT_REPLY, _MSG_EXTENDED_REPLY):
         raise SnpxError(f"unexpected reply type {reply[31]:02X}: {reply.hex()}")
+    if reply[42] or reply[43]:
+        raise SnpxError(f"the robot answered the write with status {reply[42]:02X} {reply[43]:02X}: "
+                        f"{reply.hex()}")
 
 
 def joint_limits_deg() -> list:
@@ -161,8 +169,21 @@ def main() -> int:
             print("Cancelled, nothing written.")
             return 0
 
-        write_words(client, first, struct.pack("<6f", *target))
-        print("Write accepted by the controller.")
+        try:
+            write_words(client, first, struct.pack("<6f", *target))
+            print("Write accepted by the controller.")
+        except Exception as exc:
+            # The request went out, so find out whether it landed anyway: read back on a new session
+            # (after a bad reply the old one is not trusted).
+            print(f"WRITE NOT CONFIRMED: {type(exc).__name__}: {exc}")
+            client.close()
+            client = SnpxClient(args.ip, args.port, timeout=3.0)
+            client.connect()
+            got = show_block(f"PR at %R{args.pr_addr} now   ", client.read_words(args.pr_addr, POS_BLOCK_WORDS))
+            landed = all(abs(w - g) <= 0.001 for w, g in zip(target, got))
+            print("The new angles ARE in the PR despite the reply." if landed
+                  else "The PR is unchanged: the write did not land.")
+            return 1
 
         after = client.read_words(args.pr_addr, POS_BLOCK_WORDS)
         got = show_block(f"PR at %R{args.pr_addr} after ", after)

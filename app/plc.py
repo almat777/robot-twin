@@ -57,6 +57,7 @@ class BaseReader:
         self.error = None
         self.source_path = None  # where the values come from, for /api/health and the log
         self.node_ids = []
+        self.torque = None       # SNPX only: [6 x float or None], None = axis not mapped
         self._last_logged_error = None
 
     @property
@@ -244,19 +245,46 @@ class SnpxReader(BaseReader):
 
     Read-only: the client in snpx.py has no write function. The robot must have one $SNPX_ASG
     slot with $VAR_NAME POS[G1:0], $SIZE 50, $MULTIPLY 0 at $ADDRESS = pos_address.
+
+    Optional torque: one $SNPX_ASG slot per axis, $VAR_NAME $SV_INFO[1].$TORQUE_CMD[n], $SIZE 2,
+    $MULTIPLY 0, packed one after another from trq_address. trq_axes lists the axis number of
+    each slot in that order (bench robot: 2, 1, 3 at %R10201, %R10203, %R10205). The whole array
+    in one slot reads as zeros on this controller, so it has to be one slot per axis.
     """
     kind = "snpx"
 
-    def __init__(self, ip: str, port: int, pos_address: int, poll_ms: int):
+    def __init__(self, ip: str, port: int, pos_address: int, poll_ms: int,
+                 trq_address: int = 0, trq_axes: tuple = ()):
         super().__init__(poll_ms)
         self.ip, self.port, self.pos_address = ip, port, pos_address
+        self.trq_address, self.trq_axes = trq_address, tuple(trq_axes) if trq_address else ()
         first = pos_address + 26  # word 27 of the position block is J1
         self.source_path = (f"snpx://{ip}:{port}, POS[G1:0] at %R{pos_address}, "
                             f"J1..J6 = %R{first}..%R{first + 11} (6 x float32)")
+        if self.trq_axes:
+            self.source_path += (f"; torque J{',J'.join(map(str, self.trq_axes))} = "
+                                 f"%R{trq_address}..%R{trq_address + 2 * len(self.trq_axes) - 1}")
         self.node_ids = [f"%R{first + 2 * i}" for i in range(6)]
 
+    def snapshot(self) -> dict:
+        snap = super().snapshot()
+        snap["torque"] = self.torque if self.online else None
+        return snap
+
+    def _read_all(self, client) -> tuple:
+        from .snpx import read_joints_deg
+
+        joints = read_joints_deg(client, self.pos_address)
+        if not self.trq_axes:
+            return joints, None
+        data = client.read_words(self.trq_address, 2 * len(self.trq_axes))
+        torque = [None] * 6
+        for axis, value in zip(self.trq_axes, struct.unpack(f"<{len(self.trq_axes)}f", data)):
+            torque[axis - 1] = round(value, 3) if math.isfinite(value) else None
+        return joints, torque
+
     async def _session(self) -> None:
-        from .snpx import SnpxClient, read_joints_deg
+        from .snpx import SnpxClient
 
         if not self.ip:
             raise ValueError("ROBOT_IP is not set")
@@ -268,8 +296,9 @@ class SnpxReader(BaseReader):
             while True:
                 started = time.monotonic()
                 # The socket has its own timeout, so the thread always returns.
-                values = await asyncio.to_thread(read_joints_deg, client, self.pos_address)
+                values, torque = await asyncio.to_thread(self._read_all, client)
                 self._store(values)
+                self.torque = torque
                 await asyncio.sleep(max(0.0, self.poll_s - (time.monotonic() - started)))
         finally:
             self.connected = False
